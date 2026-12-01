@@ -3418,7 +3418,7 @@ function EditConfirmedDividendModal({
  <div className="grid grid-cols-2 gap-3">
  <div>
  <label className="block text-xs font-medium mb-1">Per Share Amount</label>
- <input readOnly value={dividendInfo.perShareAmount.toFixed(6)} className={readonlyCls} />
+ <input readOnly value={formatPerShare(dividendInfo.perShareAmount)} className={readonlyCls} />
  </div>
  <div>
  <label className="block text-xs font-medium mb-1">Shares at Ex-Date</label>
