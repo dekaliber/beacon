@@ -2854,6 +2854,11 @@ function EditSaleActivityModal({
 
 // ── Review Dividend Modal ─────────────────────────────────────────────────────
 
+/** Per-share dividend: at least 6 dp, up to 9 (money-market rates need the extra digits). */
+function formatPerShare(n: number): string {
+ return n.toFixed(9).replace(/(\.\d{6}\d*?)0+$/,"$1");
+}
+
 function ReviewDividendModal({
  dividend,
  categories,
@@ -2887,11 +2892,11 @@ function ReviewDividendModal({
  }, [exDateStr]);
 
  // ── Common fields ──────────────────────────────────────────────────────────
- const [perShareAmount, setPerShareAmount] = useState(parseFloat(dividend.perShareAmount).toFixed(6));
+ const [perShareAmount, setPerShareAmount] = useState(formatPerShare(parseFloat(dividend.perShareAmount)));
  const [shares, setShares] = useState(parseFloat(dividend.sharesAtExDate).toString());
- const [totalAmount, setTotalAmount] = useState(
- (parseFloat(dividend.perShareAmount) * parseFloat(dividend.sharesAtExDate)).toFixed(2)
- );
+ // Seed from the scan's estimate (computed from Tiingo's full-precision rate),
+ // not stored per-share × shares — older rows kept a 6 dp rounded rate.
+ const [totalAmount, setTotalAmount] = useState(parseFloat(dividend.estimatedTotal).toFixed(2));
  const [taxClassification, setTaxClassification] = useState<TaxClassification |"">(
  dividend.lastTaxClassification ??""
  );
@@ -4433,7 +4438,7 @@ function ActivityTab({ accountId, accounts, onHoldingsChanged, onAccountChanged 
  </div>
  <div className="flex items-center gap-3 mt-0.5">
  <span className="tp-caption">
- ${parseFloat(pd.perShareAmount).toFixed(6)}/share
+ ${formatPerShare(parseFloat(pd.perShareAmount))}/share
  {" ×"}
  {parseFloat(pd.sharesAtExDate).toLocaleString(undefined, { maximumFractionDigits: 4 })} shares
  </span>
