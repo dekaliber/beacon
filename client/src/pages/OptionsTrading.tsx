@@ -4050,6 +4050,9 @@ function OpenPositionsTable({ positions, draftPositions, chainPnlMap, chainFirst
  const rows = pool.filter((p) => selectedIds.has(p.id));
  if (rows.length === 0) return null;
  let capitalAtRisk = 0;
+ // Net cash if every selected leg is assigned at its strike: called-away
+ // shares bring the strike in, assigned puts pay it out.
+ let assignCash = 0;
  let totalPremium = 0;
  let curPremTotal: number | null = null;
  let livePnl: number | null = null;
@@ -4057,6 +4060,8 @@ function OpenPositionsTable({ positions, draftPositions, chainPnlMap, chainFirst
  for (const p of rows) {
  const c = calcPosition(p);
  capitalAtRisk += c.capitalAtRisk;
+ const strikeCash = p.strikePrice * 100 * p.contracts;
+ assignCash += p.optionType ==="CALL" ? strikeCash : -strikeCash;
  totalPremium += c.totalPremiumNet;
  const curPrem = p.currentPremiumPerShare ?? null;
  if (curPrem == null) { unpriced++; continue; }
@@ -4066,10 +4071,12 @@ function OpenPositionsTable({ positions, draftPositions, chainPnlMap, chainFirst
  const totals: SelectionTotal[] = selectedKind ==="draft"
  ? [
  { label:"Capital @ Risk", value: capitalAtRisk },
+ { label:"If Assigned", value: assignCash, tone:"signed" },
  { label:"Total Cur Prem", value: curPremTotal },
  ]
  : [
  { label:"Capital @ Risk", value: capitalAtRisk },
+ { label:"If Assigned", value: assignCash, tone:"signed" },
  { label:"Total Prem", value: totalPremium },
  { label:"Cost to Close", value: curPremTotal },
  { label:"Live P&L", value: livePnl, tone:"signed" },
