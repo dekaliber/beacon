@@ -38,11 +38,12 @@ import { Button } from"@/components/Button";
 import { Modal } from"@/components/Modal";
 import { DatePicker } from"@/components/DatePicker";
 import { EmptyState } from"@/components/EmptyState";
-import { Tooltip } from"@/components/Tooltip";
+import { Tooltip, InfoHint } from"@/components/Tooltip";
 import { useApi, invalidateApiCache } from"@/hooks/useApi";
 import {
  getInvestmentHoldings,
  getInvestmentActivity,
+ getWashSales,
  getAccounts,
  updateAccount,
  createHolding,
@@ -95,7 +96,7 @@ import { formatCurrency, formatDate, toDateInputValue, localToday, parseAmount }
 import { useNotifications } from"@/context/NotificationContext";
 import { useDemo } from"@/context/DemoContext";
 import { scaleGrowthPoints, scaleManuals, scaleHolding } from"@/lib/demo";
-import type { InvestmentHolding, InvestmentLot, RealizedGainSnapshot, TickerSearchResult, Account, ManualInvestment, InvestmentActivity, GrowthPoint, GrowthEvent, PendingDividend, TaxClassification, Category, ConfirmedDividendInfo, PendingBuy, PendingSale } from"@/types";
+import type { InvestmentHolding, InvestmentLot, RealizedGainSnapshot, TickerSearchResult, Account, ManualInvestment, InvestmentActivity, GrowthPoint, GrowthEvent, PendingDividend, TaxClassification, Category, ConfirmedDividendInfo, PendingBuy, PendingSale, WashPurchaseInfo } from"@/types";
 import { BeaconLoader } from"@/components/BeaconLoader";
 import { SectionLabel, StatValue, DisplayStat } from"@/components/Typography";
 
@@ -736,16 +737,40 @@ function computeLotGains(
  };
 }
 
+// Explains a lot's Total Cost when it includes a deferred wash-sale loss.
+function WashBasisHint({ paid, wash, quantity, costPerShare }: { paid: number; wash: WashPurchaseInfo; quantity: number; costPerShare: number }) {
+ const fmtSh = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 6 });
+ return (
+ <InfoHint>
+ <div className="space-y-1 font-sans">
+ <div>{formatCurrency(paid)} paid ({fmtSh(quantity)} sh × {formatCurrency(costPerShare)})</div>
+ {wash.deferred.map((d) => (
+ <div key={d.saleActivityId}>
+ + {formatCurrency(d.amount)} loss disallowed on the {wash.ticker} sale of {formatDate(d.saleDate)} (wash sale, carried by {fmtSh(d.shares)} sh of this lot)
+ </div>
+ ))}
+ <div className="font-medium">= {formatCurrency(paid + wash.deferredTotal)} cost basis for tax</div>
+ <div className="text-muted-foreground">
+ The loss comes back when these shares are sold. The holding's Total Cost counts only what was paid, so it won't match the sum of its lots.
+ </div>
+ </div>
+ </InfoHint>
+ );
+}
+
 // ── Inline lot editor ─────────────────────────────────────────────────────────
 
 function LotRow({
  lot,
  currentPrice,
+ wash,
  onDeleted,
  onUpdated,
 }: {
  lot: InvestmentLot;
  currentPrice: number | null;
+ /** Set when this lot's shares carry a deferred wash-sale loss. */
+ wash?: WashPurchaseInfo;
  onDeleted: () => void;
  onUpdated: () => void;
 }) {
@@ -792,7 +817,17 @@ function LotRow({
  }
  };
 
- const gains = computeLotGains(lot.quantity, lot.costPerShare, lot.acquiredDate, currentPrice);
+ const paid = computeLotGains(lot.quantity, lot.costPerShare, lot.acquiredDate, currentPrice);
+ // A deferred wash-sale loss is part of the lot's tax basis: Total Cost and
+ // Total Gain include it. The holding's own totals stay on the cash paid.
+ const washCarried = wash?.deferredTotal ?? 0;
+ const gains = washCarried > 0
+ ? (() => {
+ const totalCost = paid.totalCost + washCarried;
+ const totalGain = paid.marketValue != null ? paid.marketValue - totalCost : null;
+ return { ...paid, totalCost, totalGain, totalGainPct: totalGain != null && totalCost > 0 ? (totalGain / totalCost) * 100 : null };
+ })()
+ : paid;
 
  if (editing) {
  const editTotalCost = parseAmount((qty ||"0")) * parseAmount((cps ||"0"));
@@ -857,7 +892,14 @@ function LotRow({
  <td className="py-2 px-2 tabular-nums font-mono">
  {parseFloat(lot.quantity).toLocaleString(undefined, { maximumFractionDigits: 8 })}
  </td>
- <td className="py-2 px-2 tabular-nums font-mono">{formatCurrency(gains.totalCost)}</td>
+ <td className="py-2 px-2 tabular-nums font-mono">
+ {washCarried > 0 && wash ? (
+ <span className="inline-flex items-center gap-1">
+ {formatCurrency(gains.totalCost)}
+ <WashBasisHint paid={paid.totalCost} wash={wash} quantity={parseAmount(lot.quantity)} costPerShare={parseAmount(lot.costPerShare)} />
+ </span>
+ ) : formatCurrency(gains.totalCost)}
+ </td>
  <td className="py-2 px-2 tabular-nums font-mono">
  {gains.marketValue != null ? formatCurrency(gains.marketValue) :"—"}
  </td>
@@ -1103,6 +1145,7 @@ function HoldingRow({
  onUpdated,
  onSell,
  rowRef,
+ washByLot,
 }: {
  holding: InvestmentHolding;
  expanded: boolean;
@@ -1111,6 +1154,7 @@ function HoldingRow({
  onUpdated: () => void;
  onSell: () => void;
  rowRef?: (el: HTMLTableRowElement | null) => void;
+ washByLot?: Map<string, WashPurchaseInfo>;
 }) {
  const [addingLot, setAddingLot] = useState(false);
  const [showDeleteModal, setShowDeleteModal] = useState(false);
@@ -1293,6 +1337,7 @@ function HoldingRow({
  key={lot.id}
  lot={lot}
  currentPrice={holding.currentPrice}
+ wash={washByLot?.get(lot.id)}
  onDeleted={onUpdated}
  onUpdated={onUpdated}
  />
@@ -4181,6 +4226,19 @@ function ActivityTab({ accountId, accounts, onHoldingsChanged, onAccountChanged 
  );
  const { data: allCategories } = useApi(() => getFlatCategories("INCOME"), []);
  const { refetch: refetchNotifications } = useNotifications();
+ // Wash-sale notes span accounts (an IRA buy can wash a taxable loss), so
+ // fetch the whole report and refetch whenever this account's activity
+ // reloads. The tax accounting itself lives on the Tax Estimator.
+ const { data: washReport } = useApi(() => getWashSales(), [accountId, activities]);
+ const washNotes = useMemo(() => {
+ const notes = new Map<string, string>();
+ for (const s of washReport?.sales ?? []) {
+ if (!s.wash) continue;
+ notes.set(s.saleActivityId, s.wash.matchedShares < s.wash.sharesSold - 1e-6 ?"Partially disallowed wash sale" :"Disallowed wash sale");
+ }
+ for (const p of washReport?.purchases ?? []) notes.set(p.activityId,"Wash sale replacement");
+ return notes;
+ }, [washReport]);
 
  const [editingActivity, setEditingActivity] = useState<InvestmentActivity | null>(null);
  const [editingDividendActivityId, setEditingDividendActivityId] = useState<string | null>(null);
@@ -4641,7 +4699,7 @@ function ActivityTab({ accountId, accounts, onHoldingsChanged, onAccountChanged 
  :"—"}
  </td>
  <td className="py-3 px-2 text-muted-foreground truncate">
- {isFee ? feeNote(a.notes) : a.notes ??""}
+ {isFee ? feeNote(a.notes) : [a.notes, washNotes.get(a.id)].filter(Boolean).join(" · ")}
  </td>
  <td className="py-3 pl-2 pr-4 text-right">
  {isFee && (
@@ -5866,6 +5924,13 @@ export function InvestmentAccount() {
  () => getInvestmentHoldings(accountId!),
  [accountId]
  );
+ // Lots carrying a deferred wash-sale loss (tax basis shown on the lot row).
+ const { data: washReport } = useApi(() => getWashSales(), [accountId, holdings]);
+ const washByLot = useMemo(() => new Map(
+ (washReport?.purchases ?? [])
+ .filter((p) => p.lotId != null && p.deferredTotal > 0)
+ .map((p) => [p.lotId!, p] as const)
+ ), [washReport]);
  const { data: manualInvestments, refetch: refetchManual } = useApi(
  () => getManualInvestments(accountId!),
  [accountId]
@@ -6356,6 +6421,7 @@ export function InvestmentAccount() {
  onDeleted={refetch}
  onUpdated={refetch}
  onSell={() => setSellModalHolding(sortedHoldings.find(h => h.id === holding.id) ?? holding)}
+ washByLot={washByLot}
  rowRef={(el) => {
  if (el) holdingRowRefs.current.set(holding.id, el);
  else holdingRowRefs.current.delete(holding.id);
@@ -6383,6 +6449,7 @@ export function InvestmentAccount() {
  onDeleted={refetch}
  onUpdated={refetch}
  onSell={() => setSellModalHolding(sortedHoldings.find(h => h.id === holding.id) ?? holding)}
+ washByLot={washByLot}
  rowRef={(el) => {
  if (el) holdingRowRefs.current.set(holding.id, el);
  else holdingRowRefs.current.delete(holding.id);

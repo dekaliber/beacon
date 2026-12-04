@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import { useApi } from "@/hooks/useApi";
 import {
-  getInvestmentHoldings, getInvestmentActivity, getAccounts, updateAccount,
+  getInvestmentHoldings, getInvestmentActivity, getWashSales, getAccounts, updateAccount,
   createHolding, deleteHolding, createLot, updateLot, deleteLot,
   searchTickers, resolveTicker, getTickerPrice,
   getManualInvestments, createManualInvestment, updateManualInvestment,
@@ -904,9 +904,11 @@ function HoldingDetailSheet({
 
 function ActivityDetailSheet({
   activity,
+  washNote,
   onClose,
 }: {
   activity: InvestmentActivity | null;
+  washNote?: string;
   onClose: () => void;
 }) {
   useBodyScrollLock(activity != null);
@@ -929,7 +931,9 @@ function ActivityDetailSheet({
   const isFee = a?.type === "FEE";
   const badgeLabel = isSale ? "Sale" : isPurchase ? "Purchase" : isTransfer ? "Transfer" : isFee ? "Fee" : "Dividend";
   // A QFX-imported fee's note carries its "QFX:{fitId} · " import tag
-  const notes = isFee ? (a?.notes ?? "").replace(/^QFX:\S+( · )?/, "") : a?.notes;
+  const notes = isFee
+    ? (a?.notes ?? "").replace(/^QFX:\S+( · )?/, "")
+    : [a?.notes, washNote].filter(Boolean).join(" · ");
 
   return (
     <>
@@ -1528,6 +1532,17 @@ export function MobileInvestmentAccount() {
     () => getInvestmentActivity(accountId!),
     [accountId],
   );
+  // Same computed wash-sale notes as the desktop Activity tab.
+  const { data: washReport } = useApi(() => getWashSales(), [accountId, activities]);
+  const washNotes = useMemo(() => {
+    const notes = new Map<string, string>();
+    for (const s of washReport?.sales ?? []) {
+      if (!s.wash) continue;
+      notes.set(s.saleActivityId, s.wash.matchedShares < s.wash.sharesSold - 1e-6 ? "Partially disallowed wash sale" : "Disallowed wash sale");
+    }
+    for (const p of washReport?.purchases ?? []) notes.set(p.activityId, "Wash sale replacement");
+    return notes;
+  }, [washReport]);
   const { data: pendingDividends, refetch: refetchDividends } = useApi(
     () => getPendingDividends(accountId!),
     [accountId],
@@ -1990,6 +2005,7 @@ export function MobileInvestmentAccount() {
 
       <ActivityDetailSheet
         activity={selectedActivity}
+        washNote={selectedActivity ? washNotes.get(selectedActivity.id) : undefined}
         onClose={() => setSelectedActivity(null)}
       />
 

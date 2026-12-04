@@ -5,6 +5,7 @@ import { getUserId } from "../middleware/auth.js";
 import { recordCashBalance } from "../lib/cashHistory.js";
 import { deactivateIfOrphaned } from "./instruments.js";
 import { computeSell, serializeActivity, recordAssignedShareDispositions } from "./investments.js";
+import { purchaseIdsForLots, recordSaleLotDispositions } from "../lib/saleLotDispositions.js";
 
 export const pendingSaleRoutes = Router();
 
@@ -172,6 +173,7 @@ pendingSaleRoutes.post("/:id/confirm", async (req, res) => {
   }
 
   const result = await prisma.$transaction(async (tx) => {
+    const purchaseByLot = await purchaseIdsForLots(tx, calc.lotBreakdown.map((l) => l.lotId));
     // 1. Mutate lots
     const holdingLots = await tx.investmentLot.findMany({ where: { holdingId: holding.id } });
     for (const lot of holdingLots) {
@@ -216,6 +218,8 @@ pendingSaleRoutes.post("/:id/confirm", async (req, res) => {
         updatedAt: new Date(),
       },
     });
+
+    await recordSaleLotDispositions(tx, activity.id, calc.lotBreakdown, purchaseByLot);
 
     // 3b. Record assigned-share dispositions for any CSP-originated lots called
     // away. Premium-excluded sale price = the covered-call strike (NOT

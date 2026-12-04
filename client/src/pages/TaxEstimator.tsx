@@ -1,14 +1,14 @@
 import { useState, useMemo, useEffect, useRef } from"react";
 import { useNavigate } from"react-router-dom";
-import { ArrowLeft, CalendarCheck2, Check, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Settings, Layers, Landmark, Briefcase, TrendingUp, Activity } from"lucide-react";
+import { ArrowLeft, CalendarCheck2, Check, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, Settings, Layers, Landmark, Briefcase, TrendingUp, Activity, Info } from"lucide-react";
 import { Card } from"@/components/Card";
 import { Button } from"@/components/Button";
 import { Modal } from"@/components/Modal";
 import { InfoHint } from"@/components/Tooltip";
 import { useApi } from"@/hooks/useApi";
-import { getIncome, getAllGainSnapshots, getTaxAssumptions, updateTaxAssumptions, updateTaxQuarterlyPayments, getDataRange } from"@/api";
+import { getIncome, getAllGainSnapshots, getWashSales, getTaxAssumptions, updateTaxAssumptions, updateTaxQuarterlyPayments, getDataRange } from"@/api";
 import { formatCurrency, formatDate, parseAmount } from"@/lib/utils";
-import type { Income, RealizedGainSnapshotWithAccount } from"@/types";
+import type { Income, RealizedGainSnapshotWithAccount, WashSaleInfo } from"@/types";
 import { BeaconLoader } from"@/components/BeaconLoader";
 import { SectionLabel, StatValue, DisplayStat } from"@/components/Typography";
 
@@ -192,16 +192,22 @@ function getTaxableAmt(income: Income): number {
 
 interface CapGainSplit { stcg: number; ltcg: number; collectibleLtcg: number; }
 
-function getCapGainSplit(income: Income): CapGainSplit {
+// Wash-sale adjustments by SALE activity id (server/src/lib/washSales.ts).
+type WashBySale = Map<string, WashSaleInfo>;
+
+function getCapGainSplit(income: Income, washBySale?: WashBySale): CapGainSplit {
  const act = income.activity;
  // Prisma serializes Decimal fields as strings in JSON, so we must use Number()
  // rather than relying on JS arithmetic to coerce them (which causes NaN via
  // string-concatenation in Array.reduce).
  if (act) {
- const ltcgRaw = act.longTermGain != null ? Number(act.longTermGain) : 0;
+ // A wash sale replaces the stored gain with the adjusted one: the disallowed
+ // part removed, and any loss carried in from an earlier wash sale added.
+ const wash = washBySale?.get(act.id);
+ const ltcgRaw = wash ? wash.adjustedLongTerm : act.longTermGain != null ? Number(act.longTermGain) : 0;
  const isCollectible = act.isCollectible ?? false;
  return {
- stcg: act.shortTermGain != null ? Number(act.shortTermGain) : 0,
+ stcg: wash ? wash.adjustedShortTerm : act.shortTermGain != null ? Number(act.shortTermGain) : 0,
  ltcg: isCollectible ? 0 : ltcgRaw,
  collectibleLtcg: isCollectible ? ltcgRaw : 0,
  };
@@ -317,6 +323,57 @@ function AssignedPremiumNote({ folded, taxable }: { folded: number; taxable: num
  contract and is taxed through the share sale (added to proceeds). The{" "}
  <span className="font-medium">{fmt(taxable)}</span> shown here is the net gain/loss from the
  intermediate rolls and closes, taxed on its own.
+ </InfoHint>
+ );
+}
+
+// Info affordance for a sale whose taxable gain/loss differs from its stored
+// one because of a wash sale: the disallowed part of its own loss, and/or a
+// loss carried in from an earlier wash sale through the shares it sold.
+function WashSaleNote({ info }: { info: WashSaleInfo }) {
+ const fmt = (n: number) => (n < 0 ?"−" :"") + formatCurrency(Math.abs(n));
+ const sh = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 6 });
+ const w = info.wash;
+ const stored = info.storedShortTerm + info.storedLongTerm;
+ const adjusted = info.adjustedShortTerm + info.adjustedLongTerm;
+ const partial = w != null && w.matchedShares < w.sharesSold - 1e-6;
+ const deferred = w ? w.disallowedLoss - w.permanentlyDisallowed : 0;
+ const stillDeferred = Math.max(0, deferred - (w?.releasedLoss ?? 0));
+ const releaseDates = w ? [...new Set(w.replacements.flatMap((r) => r.releases.map((x) => formatDate(x.date))))] : [];
+ return (
+ <InfoHint>
+ <div className="space-y-1.5">
+ {info.carriedIn.map((c) => (
+ <p key={c.fromSaleActivityId}>
+ Includes a <span className="font-medium">{fmt(-c.amount)}</span> loss carried from the {c.ticker} wash sale
+ of {formatDate(c.fromSaleDate)} ({c.fromAccountName}). That loss was disallowed then and added to the cost
+ basis of the {sh(c.shares)} replacement shares sold here, so it counts now ({c.term ==="LONG" ?"long" :"short"}-term, using
+ the original shares' holding period).
+ </p>
+ ))}
+ {w && (
+ <p>
+ Wash sale: {sh(w.matchedShares)} of the {sh(w.sharesSold)} shares sold were repurchased within 30 days
+ ({w.replacements.map((r) => `${sh(r.shares)} sh ${formatDate(r.date)}, ${r.accountName}`).join("; ")}),
+ so <span className="font-medium">{formatCurrency(w.disallowedLoss)}</span> of the {formatCurrency(w.loss)} loss is
+ disallowed.{partial && <> The other {formatCurrency(w.loss - w.disallowedLoss)} still counts.</>}
+ </p>
+ )}
+ {w && w.permanentlyDisallowed > 0 && (
+ <p>
+ {formatCurrency(w.permanentlyDisallowed)} is lost for good: the replacement was bought in a tax-advantaged account.
+ </p>
+ )}
+ {w && w.releasedLoss > 0 && (
+ <p>{formatCurrency(w.releasedLoss)} came back when the replacement shares were sold ({releaseDates.join(", ")}).</p>
+ )}
+ {stillDeferred > 0.005 && (
+ <p>{formatCurrency(stillDeferred)} stays in the replacement shares' cost basis and counts when they're sold.</p>
+ )}
+ <p className="text-muted-foreground">
+ Recorded gain/loss {fmt(stored)} → {fmt(adjusted)} for tax.
+ </p>
+ </div>
  </InfoHint>
  );
 }
@@ -445,6 +502,15 @@ export function TaxEstimatorPage() {
  const snapshots: RealizedGainSnapshotWithAccount[] = useMemo(() => gainSnapshots ?? [], [gainSnapshots]);
 
  const { data: dataRange } = useApi(() => getDataRange(), []);
+ const { data: washReport } = useApi(() => getWashSales(year), [year]);
+ const washBySale: WashBySale = useMemo(
+ () => new Map((washReport?.sales ?? []).map((w) => [w.saleActivityId, w])),
+ [washReport]
+ );
+ const washSales = washReport?.sales ?? [];
+ const washDisallowed = washSales.reduce((s, w) => s + (w.wash?.disallowedLoss ?? 0), 0);
+ const washPartial = washSales.filter((w) => w.wash && w.wash.matchedShares < w.wash.sharesSold - 1e-6).length;
+ const washCarriedIn = washSales.reduce((s, w) => s + w.carriedIn.reduce((t, c) => t + c.amount, 0), 0);
 
  const otherOrdinaryNum = parseAmount(otherOrdinary) || 0;
  const otherLTCGNum = parseAmount(otherLTCG) || 0;
@@ -502,7 +568,7 @@ export function TaxEstimatorPage() {
  (s, snap) => s + (snap.longTermGain ?? 0) - (snap.longTermLoss ?? 0), 0
  );
 
- const capGainSplits = classified.capGain.map(getCapGainSplit);
+ const capGainSplits = classified.capGain.map((inc) => getCapGainSplit(inc, washBySale));
  const rawCollectibleLTCG = capGainSplits.reduce((s, g) => s + g.collectibleLtcg, 0);
  // Income records + managed-account snapshots combined for netting and display
  const rawSTCG = capGainSplits.reduce((s, g) => s + g.stcg, 0) + snapshotNetSTCG;
@@ -578,7 +644,7 @@ export function TaxEstimatorPage() {
  marginalOrdRate, marginalPrefRate, ltcgEnd, magi,
  hasCapLoss, capLossDeduction,
  };
- }, [classified, otherOrdinaryNum, otherLTCGNum, filingStatus, snapshots]);
+ }, [classified, otherOrdinaryNum, otherLTCGNum, filingStatus, snapshots, washBySale]);
 
  // CA taxes all capital gains as ordinary income; no NIIT equivalent.
  // CA gross income = federal MAGI (same income pool, same cap-loss netting).
@@ -686,7 +752,7 @@ export function TaxEstimatorPage() {
  if (group.bucket ==="capital_gain") {
  let stcg = 0, ltcg = 0, collectibleLtcg = 0;
  for (const inc of group.incomes) {
- const s = getCapGainSplit(inc);
+ const s = getCapGainSplit(inc, washBySale);
  stcg += s.stcg; ltcg += s.ltcg; collectibleLtcg += s.collectibleLtcg;
  }
  group.stcgTotal = stcg; group.ltcgTotal = ltcg; group.collectibleLtcgTotal = collectibleLtcg;
@@ -704,7 +770,7 @@ export function TaxEstimatorPage() {
  }
 
  return Array.from(map.values()).sort((a, b) => a.categoryName.localeCompare(b.categoryName));
- }, [incomes]);
+ }, [incomes, washBySale]);
 
  // Whether any section has ordinary / preferential / collectible income — drives column visibility in headers
  const anyOrdinaryInSections = categorySections.some((s) =>
@@ -1766,6 +1832,18 @@ export function TaxEstimatorPage() {
  ) : (
  <div className="space-y-3">
  <h3 className="tp-card-title">Income Detail by Category</h3>
+ {/* Wash-sale summary: the rows below already carry the adjustments */}
+ {washSales.length > 0 && (
+ <div className="flex items-start gap-2 rounded-md bg-blue-soft px-3 py-2.5 text-xs text-blue-deep">
+ <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
+ <p>
+ Wash sales adjust {washSales.length === 1 ?"1 sale" :`${washSales.length} sales`} in {year}
+ {washDisallowed > 0 && <>: {formatCurrency(washDisallowed)} of losses disallowed{washPartial > 0 && <> ({washPartial === 1 ?"1 sale" :`${washPartial} sales`} only partly)</>}</>}
+ {washCarriedIn > 0 && <>{washDisallowed > 0 ?"," :":"} {formatCurrency(washCarriedIn)} of earlier disallowed losses counted on the sale of the replacement shares</>}.
+ The Taxable column already reflects this; hover the icon on a row for the math.
+ </p>
+ </div>
+ )}
  {categorySections.map((section) => {
  const sectionKey = section.categoryName;
  const isExpanded = expandedSections.has(sectionKey);
@@ -1862,7 +1940,8 @@ export function TaxEstimatorPage() {
  </thead>
  <tbody className="divide-y divide-border/30">
  {group.incomes.map((inc) => {
- const split = group.bucket ==="capital_gain" ? getCapGainSplit(inc) : null;
+ const split = group.bucket ==="capital_gain" ? getCapGainSplit(inc, washBySale) : null;
+ const washInfo = inc.activity ? washBySale.get(inc.activity.id) : undefined;
  const taxable = group.bucket ==="exempt" || group.bucket ==="return_of_capital"
  ? 0
  : group.bucket ==="capital_gain"
@@ -1881,6 +1960,7 @@ export function TaxEstimatorPage() {
  <span className="rounded border border-warn-line bg-warn-soft px-1.5 py-0.5 text-xs font-medium text-warn-deep">collectible</span>
  )}
  {showFoldNote && <AssignedPremiumNote folded={folded} taxable={taxable} />}
+ {washInfo && <WashSaleNote info={washInfo} />}
  </span>
  </td>
  <td className="py-1.5 text-muted-foreground">{inc.account.name}</td>
@@ -1914,7 +1994,8 @@ export function TaxEstimatorPage() {
  {/* Mobile list */}
  <div className="divide-y divide-border/30 md:hidden">
  {group.incomes.map((inc) => {
- const split = group.bucket ==="capital_gain" ? getCapGainSplit(inc) : null;
+ const split = group.bucket ==="capital_gain" ? getCapGainSplit(inc, washBySale) : null;
+ const washInfo = inc.activity ? washBySale.get(inc.activity.id) : undefined;
  const taxable = group.bucket ==="exempt" || group.bucket ==="return_of_capital"
  ? 0
  : group.bucket ==="capital_gain"
@@ -1932,13 +2013,14 @@ export function TaxEstimatorPage() {
  <span className="rounded border border-warn-line bg-warn-soft px-1.5 py-0.5 text-xs font-medium text-warn-deep">collectible</span>
  )}
  {showFoldNote && <AssignedPremiumNote folded={folded} taxable={taxable} />}
+ {washInfo && <WashSaleNote info={washInfo} />}
  </p>
  <p className="tp-caption">{formatDate(inc.date)} · {inc.account.name}</p>
  {split && (split.stcg !== 0 || split.ltcg !== 0 || split.collectibleLtcg !== 0) && (
  <p className="tp-caption">
  {split.stcg !== 0 && <>ST: {formatCurrency(split.stcg)}</>}
- {split.ltcg !== 0 && <>{split.stcg !== 0 ?" ·" :""}LT: {formatCurrency(split.ltcg)}</>}
- {split.collectibleLtcg !== 0 && <>{(split.stcg !== 0 || split.ltcg !== 0) ?" ·" :""}Collectible: {formatCurrency(split.collectibleLtcg)}</>}
+ {split.ltcg !== 0 && <>{split.stcg !== 0 ?" · " :""}LT: {formatCurrency(split.ltcg)}</>}
+ {split.collectibleLtcg !== 0 && <>{(split.stcg !== 0 || split.ltcg !== 0) ?" · " :""}Collectible: {formatCurrency(split.collectibleLtcg)}</>}
  </p>
  )}
  </div>

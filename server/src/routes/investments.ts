@@ -9,6 +9,8 @@ import { deactivateIfOrphaned, openHoldingWhere } from "./instruments.js";
 import { isTradingDay, etDateParts } from "../lib/marketHolidays.js";
 import { getUserId } from "../middleware/auth.js";
 import { parseLocalDate } from "../lib/localDate.js";
+import { detectWashSales } from "../lib/washSales.js";
+import { purchaseIdsForLots, recordSaleLotDispositions } from "../lib/saleLotDispositions.js";
 import { defaultDepositAccountId } from "../lib/incomeDeposit.js";
 import { clientDayOr, recordCashBalance, recordManualValuation } from "../lib/cashHistory.js";
 
@@ -3844,6 +3846,7 @@ investmentRoutes.post("/sell", async (req, res) => {
     }
 
     const result = await prisma.$transaction(async (tx) => {
+      const purchaseByLot = await purchaseIdsForLots(tx, calc.lotBreakdown.map((l) => l.lotId));
       // 1. Mutate lots
       const holdingLots = await tx.investmentLot.findMany({ where: { holdingId: holding.id } });
       for (const lot of holdingLots) {
@@ -3887,6 +3890,8 @@ investmentRoutes.post("/sell", async (req, res) => {
           updatedAt: new Date(),
         },
       });
+
+      await recordSaleLotDispositions(tx, activity.id, calc.lotBreakdown, purchaseByLot);
 
       // 3b. Record assigned-share dispositions for any CSP-originated lots sold.
       // Direct sale: salePricePerShare is the real (premium-free) sale price.
@@ -4260,6 +4265,44 @@ function serializeSnapshot(s: any) {
 }
 
 // GET /api/investments/gain-snapshots?year=2026 — all snapshots for a given year
+// ── GET /api/investments/wash-sales?year= ─────────────────────────────────
+// Wash-sale report (see lib/washSales.ts): loss sales disallowed by a
+// same-ticker purchase within ±30 days, deferred losses released when the
+// replacement shares are sold, and replacement purchases still carrying a
+// deferred loss. The model replays all of the user's activity; `year` only
+// filters `sales` by sale date.
+investmentRoutes.get("/wash-sales", async (req, res) => {
+  try {
+    const userId = getUserId(req);
+    const year = req.query.year ? parseInt(req.query.year as string, 10) : null;
+    const accounts = await prisma.account.findMany({
+      where: { userId, type: "INVESTMENT" },
+      select: { id: true, name: true, isManaged: true, isTaxAdvantaged: true },
+    });
+    const accountIds = accounts.map((a) => a.id);
+    const [activities, dispositions] = await Promise.all([
+      prisma.investmentActivity.findMany({
+        where: { accountId: { in: accountIds }, type: { in: ["PURCHASE", "SALE"] } },
+        select: { id: true, accountId: true, ticker: true, type: true, date: true, shares: true, shortTermGain: true, longTermGain: true, lotId: true },
+      }),
+      prisma.saleLotDisposition.findMany({
+        where: { saleActivity: { accountId: { in: accountIds } } },
+        select: { saleActivityId: true, purchaseActivityId: true, acquiredDate: true, shares: true },
+      }),
+    ]);
+    const num = (d: Prisma.Decimal | null) => (d != null ? parseFloat(d.toString()) : null);
+    const report = detectWashSales(
+      activities.map((a) => ({ ...a, shares: num(a.shares), shortTermGain: num(a.shortTermGain), longTermGain: num(a.longTermGain) })),
+      accounts,
+      dispositions.map((d) => ({ ...d, shares: num(d.shares)! }))
+    );
+    res.json(year != null ? { ...report, sales: report.sales.filter((s) => s.saleDate.startsWith(`${year}-`)) } : report);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: { message: "Failed to detect wash sales" } });
+  }
+});
+
 investmentRoutes.get("/gain-snapshots", async (req, res) => {
   try {
     const userId = getUserId(req);

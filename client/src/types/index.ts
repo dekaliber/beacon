@@ -365,6 +365,77 @@ export interface RealizedGainSnapshotWithAccount extends RealizedGainSnapshot {
   account: { id: string; name: string; color: string | null };
 }
 
+// Wash-sale report (server/src/lib/washSales.ts). Computed on read: stored
+// gains are never changed; the adjusted figures are what the Tax Estimator uses.
+export interface WashRelease {
+  saleActivityId: string;
+  date: string;
+  shares: number;
+  amount: number;
+}
+
+export interface WashReplacement {
+  activityId: string;
+  accountId: string;
+  accountName: string;
+  date: string;
+  shares: number;
+  taxAdvantaged: boolean;
+  releases: WashRelease[];
+}
+
+export interface WashMatch {
+  loss: number;
+  sharesSold: number;
+  matchedShares: number;
+  disallowedLoss: number;
+  permanentlyDisallowed: number;
+  releasedLoss: number;
+  replacements: WashReplacement[];
+}
+
+export interface WashCarriedIn {
+  fromSaleActivityId: string;
+  fromSaleDate: string;
+  fromAccountName: string;
+  ticker: string;
+  shares: number;
+  amount: number;
+  term: "SHORT" | "LONG";
+}
+
+export interface WashSaleInfo {
+  saleActivityId: string;
+  accountId: string;
+  accountName: string;
+  ticker: string;
+  saleDate: string;
+  storedShortTerm: number;
+  storedLongTerm: number;
+  carriedIn: WashCarriedIn[];
+  wash: WashMatch | null;
+  adjustedShortTerm: number;
+  adjustedLongTerm: number;
+}
+
+export interface WashPurchaseInfo {
+  activityId: string;
+  lotId: string | null;
+  accountId: string;
+  ticker: string;
+  date: string;
+  taxAdvantaged: boolean;
+  matchedShares: number;
+  deferred: { saleActivityId: string; saleDate: string; shares: number; amount: number }[];
+  deferredTotal: number;
+  replacementFor: { saleActivityId: string; saleDate: string; shares: number }[];
+}
+
+export interface WashReport {
+  sales: WashSaleInfo[];
+  purchases: WashPurchaseInfo[];
+}
+
 export interface InvestmentAccountSummary {
   id: string;
   name: string;
