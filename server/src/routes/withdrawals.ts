@@ -314,7 +314,15 @@ withdrawalRoutes.get("/summary", async (req, res) => {
   );
   const ytdTotal = ytdKeys.reduce((sum, k) => sum + (monthTotals[k] ?? 0), 0);
 
-  res.json({ year, ytdTotal, ytdMonths, monthlySummaries });
+  // The two sides of ytdTotal: everything counted out (income + investment→bank
+  // transfers) and the bank→investment reinvestments subtracted from it.
+  const inYtd = (d: Date) => ytdKeys.includes(d.toISOString().slice(0, 7));
+  const sumYtd = (rows: Array<{ amount: { toString(): string }; date: Date }>) =>
+    rows.reduce((s, r) => (inYtd(r.date) ? s + parseFloat(r.amount.toString()) : s), 0);
+  const ytdWithdrawals = sumYtd([...incomeRows, ...outTransferRows]);
+  const ytdDeposits = sumYtd(inTransferRows);
+
+  res.json({ year, ytdTotal, ytdWithdrawals, ytdDeposits, ytdMonths, monthlySummaries });
 });
 
 // ── GET /api/withdrawals ─────────────────────────────────────────────────────

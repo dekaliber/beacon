@@ -519,11 +519,44 @@ function PerformanceBody({
     (t, p) => ({
       // Net of fees: what the investments earned after the cost of managing them
       market: t.market + p.classes.reduce((s, c) => s + c.marketChange + c.income, 0) - p.fees,
-      flows: t.flows + p.deposits - p.withdrawals,
+      deposits: t.deposits + p.deposits,
+      withdrawals: t.withdrawals + p.withdrawals,
+      // Change in premium held in the brokerages; over the year it telescopes to
+      // held now − held at the baseline close.
+      premium: t.premium + p.optionsPremiumHeld,
       unreconciled: t.unreconciled + p.unreconciled,
     }),
-    { market: 0, flows: 0, unreconciled: 0 },
+    { market: 0, deposits: 0, withdrawals: 0, premium: 0, unreconciled: 0 },
   );
+  // Untransferred premium rides in this card so the four cards add up to Total
+  // Change. The tooltip separates it back out: the withdrawals line alone is
+  // what ties to the Withdrawal Rate card, which excludes options income.
+  const flowsTotal = totals.deposits - totals.withdrawals + totals.premium;
+  const flowsHint =
+    Math.round(totals.premium) !== 0 ? (
+      <>
+        <span className="block space-y-0.5 tp-numeric">
+          {[
+            { label: "Deposits", value: totals.deposits },
+            { label: "Withdrawals", value: -totals.withdrawals },
+            { label: "Untransferred premiums", value: totals.premium },
+          ].map((r) => (
+            <span key={r.label} className="flex justify-between gap-3">
+              <span>{r.label}</span>
+              <span>{signedCents(r.value)}</span>
+            </span>
+          ))}
+          <span className="mt-1 flex justify-between gap-3 border-t border-border pt-1 font-medium text-foreground">
+            <span>Total</span>
+            <span>{signedCents(flowsTotal)}</span>
+          </span>
+        </span>
+        <span className="mt-1.5 block">
+          Options premium still in the brokerage, not yet transferred to a bank, compared with the start of the year.
+          Excluded from withdrawals.
+        </span>
+      </>
+    ) : null;
 
   // Colors are bound to the class, not its position in any one period.
   const palette = useMemo<Palette>(() => {
@@ -735,11 +768,14 @@ function PerformanceBody({
         {[
           { label: "Total Change", caption: "YTD", value: totalChange },
           { label: "Investment Return", caption: "YTD, net of fees", value: totals.market },
-          { label: "Deposits/Withdrawals", caption: "YTD", value: totals.flows },
+          { label: "Deposits/Withdrawals", caption: "YTD", value: flowsTotal, hint: flowsHint },
           { label: "Unreconciled Cash", caption: "YTD", value: totals.unreconciled },
-        ].map((s) => (
+        ].map((s: { label: string; caption: string; value: number; hint?: ReactNode }) => (
           <Card key={s.label} className="p-6">
-            <SectionLabel as="span">{s.label}</SectionLabel>
+            <div className="flex items-center gap-1.5">
+              <SectionLabel as="span">{s.label}</SectionLabel>
+              {s.hint && <InfoHint>{s.hint}</InfoHint>}
+            </div>
             <div className="mt-1 min-w-0">
               <p className={cn("tp-stat truncate", toneOf(s.value))}>{signedCents(s.value)}</p>
               <p className="tp-caption mt-0.5 truncate">{s.caption}</p>

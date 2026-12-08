@@ -772,6 +772,8 @@ export function WithdrawalsPage() {
  // YTD metrics
  const ytdTotal = summary?.ytdTotal ?? 0;
  const ytdMonths = summary?.ytdMonths ?? 1;
+ const ytdDeposits = summary?.ytdDeposits ?? 0;
+ const ytdWithdrawals = summary?.ytdWithdrawals ?? 0;
 
  const effectiveDenominator =
  settings?.withdrawalRateDenominator ?? currentPortfolioValue;
@@ -818,23 +820,15 @@ export function WithdrawalsPage() {
  </div>
  </div>
 
- {/* Summary row */}
- <Card className="p-6">
+ {/* Summary row: net total and rate across two columns, then its two sides */}
+ <div className="grid grid-cols-4 gap-4">
+ <Card className="col-span-2 p-6">
  <div className="flex items-start gap-9 flex-wrap">
  <div>
  <SectionLabel className="mb-0.5 flex items-center gap-1">
  YTD Total
  <InfoHint>
- <span className="block font-medium mb-1">Counted as a withdrawal:</span>
- <ul className="list-disc pl-4 space-y-0.5">
- <li>Dividends received in cash</li>
- <li>Interest</li>
- <li>Capital gains distributions</li>
- <li>Stock sale proceeds swept to a bank account</li>
- <li>Return of capital</li>
- <li>Investment → bank transfers</li>
- </ul>
- <span className="block mt-1">Bank → investment reinvestments are subtracted. Options premium and joint-account activity are excluded.</span>
+ Withdrawals minus deposits. Options premium and joint-account activity are excluded.
  </InfoHint>
  </SectionLabel>
  <DisplayStat as="p" className="tp-kpi-l">{formatCurrency(ytdTotal)}</DisplayStat>
@@ -877,6 +871,36 @@ export function WithdrawalsPage() {
  </p>
  )}
  </Card>
+ <Card className="p-6">
+ <SectionLabel className="mb-0.5 flex items-center gap-1">
+ Deposits
+ <InfoHint>
+ Bank → investment transfers (reinvestments). Subtracted from the YTD total.
+ </InfoHint>
+ </SectionLabel>
+ <DisplayStat as="p" className="tp-kpi-l">{formatCurrency(ytdDeposits)}</DisplayStat>
+ <p className="tp-caption mt-0.5">YTD</p>
+ </Card>
+ <Card className="p-6">
+ <SectionLabel className="mb-0.5 flex items-center gap-1">
+ Withdrawals
+ <InfoHint>
+ <span className="block font-medium mb-1">Counted as a withdrawal:</span>
+ <ul className="list-disc pl-4 space-y-0.5">
+ <li>Dividends received in cash</li>
+ <li>Interest</li>
+ <li>Capital gains distributions</li>
+ <li>Stock sale proceeds swept to a bank account</li>
+ <li>Return of capital</li>
+ <li>Investment → bank transfers</li>
+ </ul>
+ <span className="block mt-1">Options premium and joint-account activity are excluded.</span>
+ </InfoHint>
+ </SectionLabel>
+ <DisplayStat as="p" className="tp-kpi-l">{formatCurrency(ytdWithdrawals)}</DisplayStat>
+ <p className="tp-caption mt-0.5">YTD</p>
+ </Card>
+ </div>
 
  {/* Month-grouped table */}
  {events === undefined ? (

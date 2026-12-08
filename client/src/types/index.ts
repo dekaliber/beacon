@@ -843,7 +843,12 @@ export interface WithdrawalMonthlySummary {
 
 export interface WithdrawalSummary {
   year: number;
+  /** Net: ytdWithdrawals − ytdDeposits. */
   ytdTotal: number;
+  /** Gross out: withdrawn income plus investment→bank transfers. */
+  ytdWithdrawals: number;
+  /** Bank→investment reinvestments. */
+  ytdDeposits: number;
   ytdMonths: number;
   monthlySummaries: WithdrawalMonthlySummary[];
 }
