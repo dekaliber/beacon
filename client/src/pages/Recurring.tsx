@@ -14,8 +14,9 @@ import {
  Legend,
 } from"recharts";
 import { Card } from"@/components/Card";
+import { ScopeToggle, type Scope } from"@/components/ScopeToggle";
 import { EmptyState } from"@/components/EmptyState";
-import { Tooltip } from"@/components/Tooltip";
+import { Tooltip, InfoHint } from"@/components/Tooltip";
 import { Modal } from"@/components/Modal";
 import { Button } from"@/components/Button";
 import { DatePicker } from"@/components/DatePicker";
@@ -31,6 +32,7 @@ import {
  getAccounts,
  getFlatCategories,
  getTransferRules,
+ getBudgetSettings,
  createTransfer,
  updateTransferRule,
  archiveTransferRule,
@@ -337,6 +339,7 @@ function effectiveYearCost(rule: {
 // ── Annualized cost chart ─────────────────────────────────────────────────────
 
 const EMPTY_CATEGORIES: Category[] = [];
+const EMPTY_ACCOUNTS: Account[] = [];
 
 const CHART_EXPENSE_COLOR ="var(--color-chart-1)"; // chart series 1
 const CHART_CREDIT_COLOR ="var(--color-up)"; // positive / credit
@@ -393,16 +396,31 @@ function AnnualCostTooltip({ active, payload }: { active?: boolean; payload?: { 
 const AnnualCostPanel = memo(function AnnualCostPanel({
  rules,
  categories,
+ accounts,
+ jointSplitRatio,
 }: {
- rules: Pick<RecurrenceRule,"description" |"amount" |"frequency" |"interval" |"categoryId" |"startDate" |"endDate">[];
+ rules: Pick<RecurrenceRule,"description" |"amount" |"frequency" |"interval" |"categoryId" |"accountId" |"startDate" |"endDate">[];
  categories: Category[];
+ accounts: Pick<Account,"id" |"isJoint">[];
+ jointSplitRatio: number;
 }) {
+ // Same scoping as the Dashboard's Monthly Pace: Personal = non-joint accounts
+ // at full amount, Joint = joint accounts scaled by the user's split ratio,
+ // Total = Personal + Joint.
+ const [scope, setScope] = useState<Scope>("total");
+ const jointAccountIds = new Set(accounts.filter((a) => a.isJoint).map((a) => a.id));
  // categoryId → leaf name (just the child name keeps Y-axis labels short)
  const catNameMap = new Map<string, string>(categories.map((c) => [c.id, c.name]));
 
  // Exclude rules whose category is flagged ignoreInBudget
  const ignoredCatIds = new Set(categories.filter((c) => c.ignoreInBudget).map((c) => c.id));
- const includedRules = rules.filter((r) => !ignoredCatIds.has(r.categoryId));
+ const includedRules = rules.filter((r) => {
+ if (ignoredCatIds.has(r.categoryId)) return false;
+ const isJoint = jointAccountIds.has(r.accountId);
+ if (scope ==="personal") return !isJoint;
+ if (scope ==="joint") return isJoint;
+ return true;
+ });
 
  // Group included rules by category, accumulating annualized amounts
  const groupMap = new Map<string, { fullName: string; items: AnnualCostItem[] }>();
@@ -411,9 +429,10 @@ const AnnualCostPanel = memo(function AnnualCostPanel({
  const fullName = catNameMap.get(rule.categoryId) ??"Uncategorized";
  if (!groupMap.has(key)) groupMap.set(key, { fullName, items: [] });
  const { cost, proratedNote } = effectiveYearCost(rule);
+ const scale = jointAccountIds.has(rule.accountId) ? jointSplitRatio : 1;
  groupMap.get(key)!.items.push({
  description: rule.description,
- annualized: cost,
+ annualized: cost * scale,
  isCredit: parseFloat(rule.amount) < 0,
  proratedNote,
  });
@@ -439,7 +458,15 @@ const AnnualCostPanel = memo(function AnnualCostPanel({
 
  return (
  <div>
- <SectionLabel>Annual cost</SectionLabel>
+ <div className="flex items-center justify-between gap-2">
+ <div className="flex items-center gap-1.5">
+ <SectionLabel as="span">Annual cost</SectionLabel>
+ <InfoHint>
+ <span className="font-medium text-foreground">Total</span> and <span className="font-medium text-foreground">Joint</span> count only your {Math.round(jointSplitRatio * 100)}% share of joint-account expenses, matching your joint split ratio. Personal items are counted in full.
+ </InfoHint>
+ </div>
+ <ScopeToggle value={scope} onChange={setScope} />
+ </div>
  <DisplayStat as="p" className="mt-0.5 tp-kpi-l">{formatCurrency(totalCost)}</DisplayStat>
  <p className="mb-3 tp-fineprint">{includedRules.length} active recurring transactions</p>
  <ResponsiveContainer width="100%" height={chartHeight}>
@@ -928,6 +955,7 @@ export function Recurring() {
  const { data: rules, refetch } = useApi(() => getRecurrenceRules(), []);
  const { data: accounts } = useApi<Account[]>(() => getAccounts({ includeHidden: true }), []);
  const { data: categories } = useApi<Category[]>(() => getFlatCategories(), []);
+ const { data: budgetSettings } = useApi(() => getBudgetSettings(), []);
  const { data: upcomingExpenses } = useApi(() => getUpcomingRecurring(14), []);
  const { data: recurringHistory } = useApi(() => getRecurringHistory(6), []);
 
@@ -1206,7 +1234,12 @@ export function Recurring() {
  {rules && rules.length > 0 && (
  <div className="min-w-0 basis-1/3 space-y-6">
  <Card className="p-5">
- <AnnualCostPanel rules={rules} categories={categories ?? EMPTY_CATEGORIES} />
+ <AnnualCostPanel
+ rules={rules}
+ categories={categories ?? EMPTY_CATEGORIES}
+ accounts={accounts ?? EMPTY_ACCOUNTS}
+ jointSplitRatio={budgetSettings?.jointSplitRatio ?? 0.5}
+ />
  </Card>
  {recurringHistory && recurringHistory.length > 0 && (
  <Card className="p-5">

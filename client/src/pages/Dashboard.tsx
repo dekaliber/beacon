@@ -7,6 +7,7 @@ import {
 } from"recharts";
 import { ChevronLeft, ChevronRight, TrendingUp, Landmark, CreditCard, Wallet } from"lucide-react";
 import { Card } from"@/components/Card";
+import { ScopeToggle, type Scope } from"@/components/ScopeToggle";
 import { Button } from"@/components/Button";
 import { CategoryOutliersChart } from"@/components/CategoryOutliersChart";
 import { CategoryVsAverageChart } from"@/components/CategoryVsAverageChart";
@@ -20,7 +21,7 @@ import { useDemo } from"@/context/DemoContext";
 import { BeaconLoader } from"@/components/BeaconLoader";
 import { SectionLabel, StatValue, DisplayStat, Caption } from"@/components/Typography";
 
-type ChartView ="total" |"personal" |"joint";
+type ChartView = Scope;
 
 function KpiAmount({ value, className }: { value: number; className: string }) {
  const s = formatCurrency(value);
@@ -454,21 +455,7 @@ export function Dashboard() {
  <div>
  <SectionLabel>Monthly Pace</SectionLabel>
  </div>
- <div className="flex shrink-0 items-center gap-0.5 rounded-lg bg-secondary p-0.5 text-xs font-medium">
- {(["total","personal","joint"] as const).map((v) => (
- <button
- key={v}
- onClick={() => setChartView(v)}
- className={`rounded-md px-2 py-1 capitalize transition-colors ${
- chartView === v
- ?"bg-background text-foreground shadow-sm"
- :"text-muted-foreground hover:text-foreground"
- }`}
- >
- {v.charAt(0).toUpperCase() + v.slice(1)}
- </button>
- ))}
- </div>
+ <ScopeToggle value={chartView} onChange={setChartView} />
  </div>
  {mtdChart ? (
  <>
