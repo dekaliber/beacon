@@ -2431,6 +2431,38 @@ const qfxImportSchema = z.object({
   cashBalanceAsOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
 
+// Cost basis rolled forward through QFX trades, from a starting position:
+// buys and reinvestments add what was paid, sells remove shares at the running
+// average, and a position sold to zero starts over. QFX positions carry no cost
+// basis, so the trades (plus any cost the user entered) are the only source.
+type QfxCostTrade = { type: string; date: Date; shares: number; pricePerShare: number; total: number };
+function rollQfxCost(start: { shares: number; cost: number }, trades: QfxCostTrade[]): { shares: number; cost: number } {
+  let { shares, cost } = start;
+  const ordered = [...trades]
+    // Same-day buys before sells, so a sell never runs ahead of its shares.
+    .sort((a, b) => a.date.getTime() - b.date.getTime() || (a.type === "SELL" ? 1 : 0) - (b.type === "SELL" ? 1 : 0));
+  for (const t of ordered) {
+    if (t.type === "SELL") {
+      if (shares > 0) cost -= (cost / shares) * Math.min(t.shares, shares);
+      shares -= t.shares;
+      if (shares < 0.000001) { shares = 0; cost = 0; }
+    } else {
+      const paid = Math.abs(t.total);
+      cost += paid > 0 ? paid : t.shares * t.pricePerShare;
+      shares += t.shares;
+    }
+  }
+  return { shares, cost };
+}
+
+const toCostTrade = (t: { type: string; date: Date; shares: Prisma.Decimal | number; pricePerShare: Prisma.Decimal | number; total: Prisma.Decimal | number }): QfxCostTrade => ({
+  type: t.type,
+  date: t.date,
+  shares: Number(t.shares.toString()),
+  pricePerShare: Number(t.pricePerShare.toString()),
+  total: Number(t.total.toString()),
+});
+
 investmentRoutes.post("/qfx-import/:accountId", async (req, res) => {
   try {
     const userId = getUserId(req);
@@ -2456,6 +2488,23 @@ investmentRoutes.post("/qfx-import/:accountId", async (req, res) => {
       pricePerShare: t.pricePerShare,
       total: t.total,
     }));
+
+    // Which trades this file adds, found before inserting: they are rolled into
+    // each holding's current cost, which already includes every earlier import.
+    const knownFitIds = new Set(
+      (await prisma.qfxTransaction.findMany({
+        where: { accountId, fitId: { in: rows.map((r) => r.fitId) } },
+        select: { fitId: true },
+      })).map((r) => r.fitId),
+    );
+    const newTradesByTicker = new Map<string, QfxCostTrade[]>();
+    for (const r of rows) {
+      if (knownFitIds.has(r.fitId)) continue;
+      knownFitIds.add(r.fitId); // a FITID repeated within the file is inserted once
+      const list = newTradesByTicker.get(r.ticker) ?? [];
+      list.push(toCostTrade(r));
+      newTradesByTicker.set(r.ticker, list);
+    }
 
     const result = await prisma.qfxTransaction.createMany({
       data: rows,
@@ -2507,13 +2556,21 @@ investmentRoutes.post("/qfx-import/:accountId", async (req, res) => {
       });
 
       let holdingId: string;
-      let costPerShare = 0;
+      // With a cost on the position (entered by the user or carried from the
+      // last import), start from it and roll in only this file's new trades.
+      // With none (a new ticker, a reopened position, or a lot still at the old
+      // $0 placeholder) rebuild the cost from the full trade history.
+      const lot = existing?.lots[0];
+      const lotShares = lot ? Number(lot.quantity.toString()) : 0;
+      const lotCostPerShare = lot ? Number(lot.costPerShare.toString()) : 0;
+      const rolled = lotShares > 0 && lotCostPerShare > 0
+        ? rollQfxCost({ shares: lotShares, cost: lotShares * lotCostPerShare }, newTradesByTicker.get(ticker) ?? [])
+        : rollQfxCost({ shares: 0, cost: 0 }, allQfxTxns.filter((t) => t.ticker === ticker).map(toCostTrade));
+      const costPerShare = rolled.shares > 0 ? rolled.cost / rolled.shares : 0;
 
       if (existing) {
         holdingId = existing.id;
-        if (existing.lots[0]) {
-          costPerShare = parseFloat(existing.lots[0].costPerShare.toString());
-        } else if (existing.instrumentId) {
+        if (!existing.lots[0] && existing.instrumentId) {
           // Reopening a previously closed position — its instrument may have
           // been deactivated when the last lot was removed.
           await prisma.instrument.update({ where: { id: existing.instrumentId }, data: { isActive: true } });

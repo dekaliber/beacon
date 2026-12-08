@@ -1009,12 +1009,15 @@ function AddLotRow({
  const [date, setDate] = useState(defaultDate ?? localToday());
  const [group, setGroup] = useState(initialAssetClass ??"");
  const [saving, setSaving] = useState(false);
+ const [error, setError] = useState<string | null>(null);
 
  const handleSave = async (e: React.FormEvent) => {
  e.preventDefault();
  const quantity = parseAmount(qty);
  const rawCost = parseAmount(cps);
- if (isNaN(quantity) || isNaN(rawCost) || quantity <= 0) return;
+ if (isNaN(quantity) || quantity <= 0) return setError("Enter a share count above 0.");
+ if (isNaN(rawCost) || rawCost < 0) return setError(managed ?"Enter the total cost (0 if unknown)." :"Enter a cost per share.");
+ setError(null);
  // Managed mode: field holds total cost — derive cost-per-share automatically
  const costPerShare = managed ? rawCost / quantity : rawCost;
  setSaving(true);
@@ -1034,7 +1037,8 @@ function AddLotRow({
  // For managed mode the form is rendered inline (not as a table row)
  if (managed) {
  return (
- <form onSubmit={handleSave} noValidate className="flex gap-3 items-end">
+ <form onSubmit={handleSave} noValidate>
+ <div className="flex gap-3 items-end">
  <div className="flex-1 min-w-0">
  <label className="block text-xs font-medium mb-1">Total Shares</label>
  <input
@@ -1079,6 +1083,8 @@ function AddLotRow({
  Cancel
  </button>
  </div>
+ </div>
+ {error && <p className="mt-1.5 text-xs text-down">{error}</p>}
  </form>
  );
  }
@@ -1129,6 +1135,7 @@ function AddLotRow({
  >
  Cancel
  </button>
+ {error && <span className="text-xs text-down">{error}</span>}
  </form>
  </td>
  </tr>
@@ -1193,6 +1200,37 @@ function HoldingRow({
  setDeleting(false);
  }
  };
+
+ const groupEditor = editingGroup ? (
+ <div className="flex items-center gap-1.5">
+ <input
+ type="text"
+ value={groupDraft}
+ onChange={(e) => setGroupDraft(e.target.value)}
+ onKeyDown={(e) => { if (e.key ==="Enter") handleGroupSave(); if (e.key ==="Escape") setEditingGroup(false); }}
+ autoFocus
+ placeholder="e.g. US Stocks"
+ className="rounded border border-border px-2 py-0.5 text-xs focus:outline-none focus:ring-1 focus:ring-primary w-36"
+ />
+ <button onClick={handleGroupSave} disabled={savingGroup} className="text-up hover:text-up-deep">
+ <Check className="h-3.5 w-3.5" />
+ </button>
+ <button onClick={() => setEditingGroup(false)} className="text-muted-foreground hover:text-foreground">
+ <X className="h-3.5 w-3.5" />
+ </button>
+ </div>
+ ) : (
+ <button
+ onClick={(e) => { e.stopPropagation(); setGroupDraft(holding.group ??""); setEditingGroup(true); }}
+ className="flex items-center gap-1 hover:text-foreground transition-colors group"
+ >
+ {holding.group
+ ? <span className="font-medium text-foreground">{holding.group}</span>
+ : <span className="italic">None set</span>
+ }
+ <Pencil className="h-3 w-3 opacity-0 group-hover:opacity-60 transition-opacity ml-0.5" />
+ </button>
+ );
 
  return (
  <>
@@ -1286,9 +1324,7 @@ function HoldingRow({
  </div>
  <div>
  <SectionLabel className="text-11 mb-0.5">Group</SectionLabel>
- <p className="font-medium">
- {holding.group ?? <span className="italic text-muted-foreground text-xs">None set</span>}
- </p>
+ <div className="tp-caption">{groupEditor}</div>
  </div>
  <div className="ml-auto self-center">
  <button
@@ -1376,36 +1412,7 @@ function HoldingRow({
  <div className="flex items-center gap-2 tp-caption">
  <SectionLabel as="span">Group</SectionLabel>
  <span className="text-border">·</span>
- {editingGroup ? (
- <div className="flex items-center gap-1.5">
- <input
- type="text"
- value={groupDraft}
- onChange={(e) => setGroupDraft(e.target.value)}
- onKeyDown={(e) => { if (e.key ==="Enter") handleGroupSave(); if (e.key ==="Escape") setEditingGroup(false); }}
- autoFocus
- placeholder="e.g. US Stocks"
- className="rounded border border-border px-2 py-0.5 text-xs focus:outline-none focus:ring-1 focus:ring-primary w-36"
- />
- <button onClick={handleGroupSave} disabled={savingGroup} className="text-up hover:text-up-deep">
- <Check className="h-3.5 w-3.5" />
- </button>
- <button onClick={() => setEditingGroup(false)} className="text-muted-foreground hover:text-foreground">
- <X className="h-3.5 w-3.5" />
- </button>
- </div>
- ) : (
- <button
- onClick={(e) => { e.stopPropagation(); setGroupDraft(holding.group ??""); setEditingGroup(true); }}
- className="flex items-center gap-1 hover:text-foreground transition-colors group"
- >
- {holding.group
- ? <span className="font-medium text-foreground">{holding.group}</span>
- : <span className="italic">None set</span>
- }
- <Pencil className="h-3 w-3 opacity-0 group-hover:opacity-60 transition-opacity ml-0.5" />
- </button>
- )}
+ {groupEditor}
  </div>
  </td>
  </tr>
