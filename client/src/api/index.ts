@@ -237,16 +237,23 @@ export const getNetWorth = () => {
   return api.get<import("../types").NetWorthData>(`/dashboard/net-worth?today=${today}`);
 };
 
-export const getCategoryYearTrends = () => {
+export const getCategoryYearTrends = (scope?: "total" | "personal" | "joint") => {
   const today = new Date().toLocaleDateString("en-CA");
-  return api.get<import("../types").CategoryYearTrendsData>(`/dashboard/category-year-trends?today=${today}`);
+  const scopeParam = scope && scope !== "total" ? `&scope=${scope}` : "";
+  return api.get<import("../types").CategoryYearTrendsData>(`/dashboard/category-year-trends?today=${today}${scopeParam}`);
 };
 
-export const getCategoryTrend = (year?: number, month?: number, parentCategoryId?: string) => {
+export const getCategoryTrend = (
+  year?: number,
+  month?: number,
+  parentCategoryId?: string,
+  scope?: "total" | "personal" | "joint",
+) => {
   const params = new URLSearchParams();
   if (year) params.set("year", year.toString());
   if (month) params.set("month", month.toString());
   if (parentCategoryId) params.set("parentCategoryId", parentCategoryId);
+  if (scope && scope !== "total") params.set("scope", scope);
   const query = params.toString() ? `?${params}` : "";
   return api.get<CategoryTrendData>(`/dashboard/category-trend${query}`);
 };

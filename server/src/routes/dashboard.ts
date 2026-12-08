@@ -445,12 +445,21 @@ dashboardRoutes.get("/outlier-transactions", async (req, res) => {
 });
 
 // Spending by category over 13 months (spaghetti chart data)
+// Optional ?scope=total|personal|joint for the category routes below.
+// Total (default) = personal at 100% + joint × splitRatio; personal/joint
+// return just that side, with joint still scaled by splitRatio.
+type SpendScope = "total" | "personal" | "joint";
+function parseSpendScope(raw: unknown): SpendScope {
+  return raw === "personal" || raw === "joint" ? raw : "total";
+}
+
 dashboardRoutes.get("/category-trend", async (req, res) => {
   const userId = getUserId(req);
   const now = new Date();
   const year             = parseInt(req.query.year  as string) || now.getUTCFullYear();
   const month            = parseInt(req.query.month as string) || now.getUTCMonth() + 1;
   const parentCategoryId = req.query.parentCategoryId as string | undefined;
+  const scope            = parseSpendScope(req.query.scope);
 
   // Window: Jan 1 through end of given month within the selected year
   const windowStart = new Date(Date.UTC(year, 0, 1));
@@ -550,8 +559,8 @@ dashboardRoutes.get("/category-trend", async (req, res) => {
     agg.set(key, (agg.get(key) ?? 0) + Number(expense.amount) * scale);
   }
 
-  for (const e of personalExpenses) accumulateExpense(e, 1);
-  for (const e of jointExpenses)    accumulateExpense(e, splitRatio);
+  if (scope !== "joint")    for (const e of personalExpenses) accumulateExpense(e, 1);
+  if (scope !== "personal") for (const e of jointExpenses)    accumulateExpense(e, splitRatio);
 
   // Build series sorted by total spend descending
   const series = [...groupInfo.entries()]
@@ -574,6 +583,7 @@ dashboardRoutes.get("/category-year-trends", async (req, res) => {
   const userId = getUserId(req);
   const todayStr = (req.query.today as string | undefined) ?? new Date().toLocaleDateString("en-CA");
   const [todayYear, todayMonth] = todayStr.split("-").map(Number);
+  const scope = parseSpendScope(req.query.scope);
 
   const [accounts, ignoredCategories, settings, allCats, expenseMin] = await Promise.all([
     prisma.account.findMany({ where: { userId, isActive: true }, select: { id: true, isJoint: true } }),
@@ -648,8 +658,8 @@ dashboardRoutes.get("/category-year-trends", async (req, res) => {
     agg.set(key, (agg.get(key) ?? 0) + Number(expense.amount) * scale);
   }
 
-  for (const e of personalExpenses) accumulateExpense(e, 1);
-  for (const e of jointExpenses)    accumulateExpense(e, splitRatio);
+  if (scope !== "joint")    for (const e of personalExpenses) accumulateExpense(e, 1);
+  if (scope !== "personal") for (const e of jointExpenses)    accumulateExpense(e, splitRatio);
 
   function completedMonthsForYear(y: number): number {
     if (y < todayYear) return 12;

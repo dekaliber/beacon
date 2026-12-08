@@ -23,6 +23,7 @@ import {
  TrendingDown,
 } from"lucide-react";
 import { Card, CardHeader, CardTitle } from"@/components/Card";
+import { ScopeToggle, type Scope } from"@/components/ScopeToggle";
 import { Button } from"@/components/Button";
 import { Modal } from"@/components/Modal";
 import { EmptyState } from"@/components/EmptyState";
@@ -1110,9 +1111,12 @@ function YoYBadge({ avgByYear, years, year }: { avgByYear: number[]; years: numb
 }
 
 function CategoryAvgMonthlyGrid({ year, completedMonths }: { year: number; completedMonths: number }) {
- const { data } = useApi(() => getCategoryTrend(year, completedMonths), [year, completedMonths]);
- const { data: trends } = useApi(() => getCategoryYearTrends(), []);
- if (!data || data.series.length === 0) return null;
+ const [scope, setScope] = useState<Scope>("total");
+ const { data } = useApi(() => getCategoryTrend(year, completedMonths, undefined, scope), [year, completedMonths, scope]);
+ const { data: trends } = useApi(() => getCategoryYearTrends(scope), [scope]);
+ // Hide the card when there's no spending at all; an empty Personal or Joint
+ // view keeps the card (and its toggle) so the user can switch back.
+ if (!data || (scope ==="total" && data.series.length === 0)) return null;
 
  const trendsMap = new Map(trends?.series.map((s) => [s.categoryId, s]) ?? []);
 
@@ -1129,9 +1133,17 @@ function CategoryAvgMonthlyGrid({ year, completedMonths }: { year: number; compl
  return (
  <Card>
  <CardHeader>
+ <div className="flex items-start justify-between gap-2">
+ <div>
  <CardTitle>Monthly Average by Category</CardTitle>
  <p className="mt-0.5 tp-caption">Average monthly spend across {monthLabel}</p>
+ </div>
+ <ScopeToggle value={scope} onChange={setScope} />
+ </div>
  </CardHeader>
+ {items.length === 0 ? (
+ <p className="tp-caption">No {scope} spending in this period.</p>
+ ) : (
  <div className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-3 lg:grid-cols-4">
  {items.map((item) => (
  <div key={item.categoryId} className="bg-muted px-3 py-2.5 border-t border-border">
@@ -1156,6 +1168,7 @@ function CategoryAvgMonthlyGrid({ year, completedMonths }: { year: number; compl
  </div>
  ))}
  </div>
+ )}
  </Card>
  );
 }
