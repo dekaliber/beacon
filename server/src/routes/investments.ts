@@ -790,10 +790,79 @@ investmentRoutes.get("/accounts", async (req, res) => {
     const allTickers = [...new Set(
       accounts.flatMap((a) => a.holdings.map((h) => h.ticker))
     )];
+    const heldTickers = new Set(allTickers);
+
+    // Trades from the last week. A buy or sale inside the span the 1-day change
+    // covers moves the position mid-span, and a position sold out entirely is no
+    // longer among the holdings at all. Without these, sold shares vanish from
+    // the change and bought ones are measured from a close they weren't held at.
+    // Self-directed accounts record trades as activities; managed ones as QFX rows.
+    const tradeWindowStart = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    const selfDirectedIds = accounts.filter((a) => a.type === "INVESTMENT" && !a.isManaged).map((a) => a.id);
+    const managedIds = accounts.filter((a) => a.type === "INVESTMENT" && a.isManaged).map((a) => a.id);
+    const [tradeActivities, qfxTrades, assignmentBuys] = await Promise.all([
+      prisma.investmentActivity.findMany({
+        where: {
+          accountId: { in: selfDirectedIds },
+          type: { in: ["PURCHASE", "SALE"] },
+          shares: { not: null },
+          date: { gte: tradeWindowStart },
+        },
+        select: { accountId: true, ticker: true, type: true, date: true, shares: true, amount: true, fees: true },
+      }),
+      prisma.qfxTransaction.findMany({
+        where: { accountId: { in: managedIds }, date: { gte: tradeWindowStart } },
+        select: { accountId: true, ticker: true, type: true, date: true, shares: true, total: true },
+      }),
+      // Shares assigned from a put are bought at the strike; the lot's PURCHASE
+      // amount carries the premium-adjusted basis instead, which isn't cash paid.
+      prisma.pendingBuy.findMany({
+        where: { accountId: { in: selfDirectedIds }, status: "CONFIRMED", acquiredDate: { gte: tradeWindowStart } },
+        select: { accountId: true, ticker: true, acquiredDate: true, quantity: true, optionsPosition: { select: { strikePrice: true } } },
+      }),
+    ]);
+    // Trade dates are bare calendar days stored at varying instants; their UTC
+    // date component is the day, as UTC midnight to match TickerPriceHistory.
+    const tradeDayMs = (d: Date): number => Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+    const num = (v: { toString(): string } | null): number => (v == null ? 0 : parseFloat(v.toString()));
+    const strikeOf = new Map<string, number>();
+    for (const b of assignmentBuys) {
+      strikeOf.set(`${b.accountId}|${b.ticker}|${tradeDayMs(b.acquiredDate)}|${num(b.quantity)}`, num(b.optionsPosition.strikePrice));
+    }
+    // shares: + bought, − sold. cash: paid for a buy, received (net of fees) for a sale.
+    type Trade = { day: number; shares: number; cash: number };
+    const tradesByAccount = new Map<string, Map<string, Trade[]>>();
+    const addTrade = (accountId: string, ticker: string, t: Trade) => {
+      const byTicker = tradesByAccount.get(accountId) ?? tradesByAccount.set(accountId, new Map()).get(accountId)!;
+      (byTicker.get(ticker) ?? byTicker.set(ticker, []).get(ticker)!).push(t);
+    };
+    for (const a of tradeActivities) {
+      const day = tradeDayMs(a.date);
+      const shares = num(a.shares);
+      if (a.type === "PURCHASE") {
+        const strike = strikeOf.get(`${a.accountId}|${a.ticker}|${day}|${shares}`);
+        addTrade(a.accountId, a.ticker, { day, shares, cash: strike != null ? strike * shares : num(a.amount) });
+      } else {
+        addTrade(a.accountId, a.ticker, { day, shares: -shares, cash: num(a.amount) - num(a.fees) });
+      }
+    }
+    for (const q of qfxTrades) {
+      const shares = Math.abs(num(q.shares));
+      addTrade(q.accountId, q.ticker, {
+        day: tradeDayMs(q.date),
+        shares: q.type === "SELL" ? -shares : shares,
+        cash: Math.abs(num(q.total)),
+      });
+    }
+    // Prices are also needed for tickers traded but no longer held.
+    const priceTickers = [...new Set([
+      ...allTickers,
+      ...[...tradesByAccount.values()].flatMap((m) => [...m.keys()]),
+    ])];
 
     // Load cached prices
     const cachedPrices = await prisma.tickerPrice.findMany({
-      where: { ticker: { in: allTickers } },
+      where: { ticker: { in: priceTickers } },
     });
     const priceMap = new Map(cachedPrices.map((p) => [p.ticker, p]));
 
@@ -802,19 +871,23 @@ investmentRoutes.get("/accounts", async (req, res) => {
     // the query small.
     const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
     const recentHistory = await prisma.tickerPriceHistory.findMany({
-      where: { ticker: { in: allTickers }, date: { gte: sevenDaysAgo } },
+      where: { ticker: { in: priceTickers }, date: { gte: sevenDaysAgo } },
       orderBy: { date: "desc" },
       select: { ticker: true, date: true, closePrice: true },
     });
 
     // Crypto trades every calendar day, equities only on exchange sessions, so
-    // the two need different notions of "the previous day".
-    const cryptoTickers = new Set(
-      accounts
+    // the two need different notions of "the previous day". A ticker sold out of
+    // has no holding left to read coinGeckoId from, so its price source tells.
+    const cryptoTickers = new Set([
+      ...accounts
         .flatMap((a) => a.holdings)
         .filter((h) => h.coinGeckoId != null)
         .map((h) => h.ticker),
-    );
+      ...cachedPrices
+        .filter((p) => !heldTickers.has(p.ticker) && p.priceSource === "COINGECKO")
+        .map((p) => p.ticker),
+    ]);
 
     // closesByTicker: ticker → (UTC-midnight ms → that day's close)
     const closesByTicker = new Map<string, Map<number, number>>();
@@ -826,8 +899,10 @@ investmentRoutes.get("/accounts", async (req, res) => {
       }
       closes.set(row.date.getTime(), parseFloat(row.closePrice.toString()));
     }
+    // The exchange calendar and as-of day come from held tickers only: a ticker
+    // no longer held stops being refreshed, so its rows would skew both.
     const sessionDays = deriveSessionDays(
-      recentHistory,
+      recentHistory.filter((r) => heldTickers.has(r.ticker)),
       (t) => cryptoTickers.has(t),
       allTickers.filter((t) => !cryptoTickers.has(t)).length,
     );
@@ -844,7 +919,7 @@ investmentRoutes.get("/accounts", async (req, res) => {
     // Pinned instruments are excluded: their priceDate records when the row was
     // last touched, not a market timestamp, so it must not define the as-of day.
     const equityPriceDays = cachedPrices
-      .filter((p) => !cryptoTickers.has(p.ticker) && !isPinnedPrice(p.ticker, p.priceSource))
+      .filter((p) => heldTickers.has(p.ticker) && !cryptoTickers.has(p.ticker) && !isPinnedPrice(p.ticker, p.priceSource))
       .map((p) => etDayMs(p.priceDate));
     const asOfDay = equityPriceDays.length > 0 ? Math.max(...equityPriceDays) : null;
     // The session before it — the baseline every equity's 1-day change is measured
@@ -855,13 +930,91 @@ investmentRoutes.get("/accounts", async (req, res) => {
       ? sessionDaysDesc.find((ms) => ms < asOfDay) ?? null
       : null;
 
-    // The day a holding's 1-day change is measured against.
-    const baselineDayFor = (ticker: string, priceDate: Date): number | null =>
+    // One position's contribution to the 1-day change, trades included:
+    //   gain = value at the as-of close − value at the baseline close
+    //          − cash paid for buys + cash received from sales in between.
+    // Quantities are rolled back from today's lots: undoing trades after the
+    // as-of day gives what was held at its close (a trade entered before the
+    // evening price refresh belongs to the next span), then undoing those in
+    // between gives what was held at the baseline. `prevValue` is the position's
+    // value at the baseline close and `buyCash` what its buys cost, which the
+    // account folds into the capital the percentage divides by.
+    // "hole" means a held position is missing its baseline close; null means the
+    // position has no 1-day change to report.
+    const EPS = 1e-6;
+    const positionDayChange = (
+      ticker: string,
+      qtyNow: number,
+      heldPrice: number | null,
+      trades: Trade[],
+    ): { gain: number; prevValue: number; buyCash: number; sellCash: number } | "hole" | null => {
+      const priceRecord = priceMap.get(ticker);
+      const closes = closesByTicker.get(ticker);
       // Crypto trades every calendar day, so it anchors on its own priceDate: the
       // 00:00 UTC snapshot it was priced at, which falls on the previous ET day.
-      cryptoTickers.has(ticker)
-        ? etDayMs(priceDate) - 24 * 60 * 60 * 1000
+      const asOf = cryptoTickers.has(ticker)
+        ? (priceRecord ? etDayMs(priceRecord.priceDate) : null)
+        : asOfDay;
+      const baseline = cryptoTickers.has(ticker)
+        ? (asOf != null ? asOf - 24 * 60 * 60 * 1000 : null)
         : equityPrevDay;
+
+      let qtyAsOf = qtyNow;
+      let netBought = 0;
+      let buyCash = 0;
+      let sellCash = 0;
+      let tradedInSpan = false;
+      for (const t of trades) {
+        if (asOf != null && t.day > asOf) {
+          qtyAsOf -= t.shares;
+        } else if (baseline != null && t.day > baseline) {
+          tradedInSpan = true;
+          netBought += t.shares;
+          if (t.shares > 0) buyCash += t.cash;
+          else sellCash += t.cash;
+        }
+      }
+      const qtyPrev = qtyAsOf - netBought;
+      if (qtyAsOf <= EPS && qtyPrev <= EPS && !tradedInSpan) return null;
+      // Trades that don't reconcile with the lots (e.g. a sale whose lots were
+      // edited afterwards) can't be priced honestly; leave the position out.
+      if (qtyAsOf < -EPS || qtyPrev < -EPS) return null;
+      let valueAsOf = 0;
+      if (qtyAsOf > EPS) {
+        const price = heldPrice ?? (asOf != null ? closes?.get(asOf) : undefined) ?? null;
+        if (price == null) return null;
+        valueAsOf = qtyAsOf * price;
+      }
+      if (baseline == null) return closes ? "hole" : null;
+      let valuePrev = 0;
+      if (qtyPrev > EPS) {
+        const prevClose = closes?.get(baseline);
+        if (prevClose == null) {
+          // A missing baseline only invalidates the account total when the ticker
+          // has closes from before it — a genuine hole. A ticker whose history
+          // starts after the baseline (an IPO's first session) has no previous
+          // close anywhere to find, so it simply has no 1-day change yet.
+          return closes && [...closes.keys()].some((ms) => ms < baseline) ? "hole" : null;
+        }
+        valuePrev = qtyPrev * prevClose;
+      }
+      return { gain: valueAsOf - valuePrev - buyCash + sellCash, prevValue: valuePrev, buyCash, sellCash };
+    };
+
+    // Settlement cash at the baseline close, from its dated history: the latest
+    // balance recorded on or before that day. Cash belongs to the portfolio, so it
+    // is part of the capital the 1-day percentage is measured on (it earns no
+    // part of the change itself — interest isn't tracked day to day).
+    const investmentAccountIds = accounts.filter((a) => a.type === "INVESTMENT").map((a) => a.id);
+    const baselineCashRows = equityPrevDay != null
+      ? await prisma.investmentCashBalance.findMany({
+          where: { accountId: { in: investmentAccountIds }, date: { lte: new Date(equityPrevDay) } },
+          orderBy: { date: "desc" },
+          distinct: ["accountId"],
+          select: { accountId: true, balance: true },
+        })
+      : [];
+    const baselineCash = new Map(baselineCashRows.map((r) => [r.accountId, num(r.balance)]));
 
     // Helper: given a market value and an instrument's weights, compute how much
     // of that value is classified as Cash vs. unclassified (no weights at all).
@@ -885,10 +1038,22 @@ investmentRoutes.get("/accounts", async (req, res) => {
       let untrackedValue = 0;
       // 1-day change accumulators: null until at least one holding has prev-close data
       let totalDayGain: number | null = null;
-      let prevDayValue = 0; // sum of prevClose * quantity for holdings with history
+      let prevHoldingsValue = 0; // baseline-close value of positions with a change
+      let spanBuyCash = 0;
+      let spanSellCash = 0;
       // Cleared when a priced holding has history but none for the previous
       // session, so an incomplete sum is reported as unknown rather than as a total.
       let dayGainComplete = true;
+      const accountTrades = tradesByAccount.get(account.id);
+      const applyDayChange = (r: ReturnType<typeof positionDayChange>) => {
+        if (r === "hole") dayGainComplete = false;
+        else if (r != null) {
+          totalDayGain = (totalDayGain ?? 0) + r.gain;
+          prevHoldingsValue += r.prevValue;
+          spanBuyCash += r.buyCash;
+          spanSellCash += r.sellCash;
+        }
+      };
 
       const holdingsSummary = account.holdings.map((holding) => {
         const priceRecord = priceMap.get(holding.ticker);
@@ -907,26 +1072,13 @@ investmentRoutes.get("/accounts", async (req, res) => {
         totalCost += fields.totalCost;
         if (fields.totalGain != null) totalGain += fields.totalGain;
 
-        // Accumulate 1-day gain against the previous session's close. A missing
-        // baseline only invalidates the account total when the ticker has closes
-        // from before it — a genuine hole. A ticker whose history starts after the
-        // baseline (an IPO's first session, or a holding opened today) has no
-        // previous close anywhere to find, so it simply has no 1-day change yet.
-        if (currentPrice != null && priceRecord != null && fields.totalQuantity > 0) {
-          const closes = closesByTicker.get(holding.ticker);
-          const baselineDay = baselineDayFor(holding.ticker, priceRecord.priceDate);
-          const prevClose = closes && baselineDay != null ? closes.get(baselineDay) : undefined;
-          if (prevClose != null) {
-            const dayGain = (currentPrice - prevClose) * fields.totalQuantity;
-            totalDayGain = (totalDayGain ?? 0) + dayGain;
-            prevDayValue += prevClose * fields.totalQuantity;
-          } else if (
-            closes &&
-            (baselineDay == null || [...closes.keys()].some((ms) => ms < baselineDay))
-          ) {
-            dayGainComplete = false;
-          }
-        }
+        // Accumulate this position's 1-day change, trades in the span included.
+        applyDayChange(positionDayChange(
+          holding.ticker,
+          fields.totalQuantity,
+          currentPrice,
+          accountTrades?.get(holding.ticker) ?? [],
+        ));
 
         return {
           id: holding.id,
@@ -940,6 +1092,13 @@ investmentRoutes.get("/accounts", async (req, res) => {
           ...fields,
         };
       });
+
+      // Positions sold out of inside the span have no holding left, but their
+      // sale is still part of the day: its proceeds against the baseline close.
+      const heldHere = new Set(account.holdings.map((h) => h.ticker));
+      for (const [ticker, trades] of accountTrades ?? []) {
+        if (!heldHere.has(ticker)) applyDayChange(positionDayChange(ticker, 0, null, trades));
+      }
 
       // Add manual investment totals
       for (const m of account.manualInvestments) {
@@ -969,6 +1128,16 @@ investmentRoutes.get("/accounts", async (req, res) => {
         totalMarketValue += cashBalance;
       }
 
+      // Capital the 1-day change was earned on: the positions' baseline value plus
+      // settlement cash at the baseline close. Cash with no history on or before
+      // that day is rolled back from today's balance through the span's trades.
+      // Buys are normally paid from that cash; when they cost more than it held,
+      // the difference came in from outside during the day and is at work too.
+      const cashAtBaseline = account.type !== "INVESTMENT"
+        ? 0
+        : baselineCash.get(account.id)
+          ?? Math.max(0, (cashBalance ?? 0) - spanSellCash + spanBuyCash);
+      const prevDayValue = prevHoldingsValue + Math.max(cashAtBaseline, spanBuyCash);
       return {
         id: account.id,
         name: account.name,
@@ -987,6 +1156,11 @@ investmentRoutes.get("/accounts", async (req, res) => {
         totalDayGainPct: dayGainComplete && totalDayGain != null && prevDayValue > 0
           ? (totalDayGain / prevDayValue) * 100
           : null,
+        // The capital the day's change was earned on, cash included, so a
+        // portfolio-wide percentage can be summed across accounts on the same
+        // footing. Reported even with no change to report (a cash-only account),
+        // since that cash is still part of the portfolio's capital.
+        prevDayValue: dayGainComplete ? prevDayValue : null,
         // True when a stale price history — not an absence of holdings — is what
         // made totalDayGain null, so callers can tell "unknown" from "nothing yet".
         totalDayGainStale: !dayGainComplete,

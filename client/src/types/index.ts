@@ -452,6 +452,9 @@ export interface InvestmentAccountSummary {
   totalGainPct: number;
   totalDayGain: number | null;
   totalDayGainPct: number | null;
+  // Capital the 1-day change was earned on: the positions' value plus settlement
+  // cash at the previous close. Null when the day's change is stale.
+  prevDayValue: number | null;
   // True when totalDayGain is null because price history is missing the previous
   // session, as opposed to the account simply having no priced holdings yet.
   totalDayGainStale: boolean;

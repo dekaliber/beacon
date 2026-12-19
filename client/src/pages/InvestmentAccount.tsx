@@ -45,6 +45,7 @@ import {
  getInvestmentActivity,
  getWashSales,
  getAccounts,
+ getInvestmentAccounts,
  updateAccount,
  createHolding,
  patchHolding,
@@ -5647,7 +5648,7 @@ function GrowthChartTooltip({ active, payload, label }: any) {
 // Captures the bottom panel's active tooltip state via useEffect to avoid setState-during-render,
 // then renders nothing — the actual tooltip is drawn as an overlay on the top panel.
 
-function GrowthChart({ accountId, isManaged, onImportClick, onDayGain }: { accountId: string; isManaged?: boolean; onImportClick?: () => void; onDayGain?: (gain: number | null) => void }) {
+function GrowthChart({ accountId, isManaged, onImportClick }: { accountId: string; isManaged?: boolean; onImportClick?: () => void }) {
  const [duration, setDuration] = useState<ChartDuration>("YTD");
  const { data, loading, error } = useApi(() => getInvestmentGrowth(accountId), [accountId]);
  const { isDemoMode, demoFactor } = useDemo();
@@ -5666,15 +5667,6 @@ function GrowthChart({ accountId, isManaged, onImportClick, onDayGain }: { accou
  if (idx === 0) return allPoints;
  return allPoints.slice(idx);
  }, [allPoints, duration]);
-
- // Notify parent of day-over-day gain (always from full dataset's last two points)
- useEffect(() => {
- if (!onDayGain) return;
- const gain = allPoints.length >= 2
- ? allPoints[allPoints.length - 1].marketValue - allPoints[allPoints.length - 2].marketValue
- : null;
- onDayGain(gain);
- }, [allPoints, onDayGain]);
 
  // Period gain over the selected duration
  const periodGain = points.length >= 2
@@ -5905,8 +5897,6 @@ export function InvestmentAccount() {
  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
  const holdingRowRefs = useRef<Map<string, HTMLTableRowElement>>(new Map());
  const [stickyHolding, setStickyHolding] = useState<InvestmentHolding | null>(null);
- const [dayGain, setDayGain] = useState<number | null>(null);
- const handleDayGain = useCallback((gain: number | null) => setDayGain(gain), []);
  const [chartKey, setChartKey] = useState(0);
  const refreshChart = useCallback(() => setChartKey((k) => k + 1), []);
 
@@ -5933,6 +5923,11 @@ export function InvestmentAccount() {
  );
  // Lots carrying a deferred wash-sale loss (tax basis shown on the lot row).
  const { data: washReport } = useApi(() => getWashSales(), [accountId, holdings]);
+ // The 1-day change comes from the same per-account summary the Investments page
+ // shows, which accounts for the day's buys and sales. Differencing the growth
+ // chart's last two points can't: the chart values holdings only, so a sale's
+ // proceeds read as a loss of that size. Refetched with holdings after a trade.
+ const { data: investmentSummaries } = useApi(() => getInvestmentAccounts(), [accountId, holdings]);
  const washByLot = useMemo(() => new Map(
  (washReport?.purchases ?? [])
  .filter((p) => p.lotId != null && p.deferredTotal > 0)
@@ -5988,6 +5983,11 @@ export function InvestmentAccount() {
  }, [holdings]);
 
  const { isDemoMode, demoFactor } = useDemo();
+ const daySummary = investmentSummaries?.find((a) => a.id === accountId);
+ const dayGain = daySummary?.totalDayGain != null
+ ? daySummary.totalDayGain * (isDemoMode ? demoFactor : 1)
+ : null;
+ const dayGainPct = daySummary?.totalDayGainPct ?? null;
 
  const sortedHoldings = useMemo(() => {
  if (!holdings) return [];
@@ -6112,7 +6112,7 @@ export function InvestmentAccount() {
  {/* Growth chart — 2/3 width */}
  <div className="min-w-0 basis-2/3 py-2 flex flex-col w-full">
  {(holdings.length > 0 || manuals.length > 0) ? (
- <GrowthChart key={chartKey} accountId={accountId!} isManaged={account.isManaged} onImportClick={account.isManaged ? () => document.getElementById("qfx-import")?.scrollIntoView({ behavior:"smooth" }) : undefined} onDayGain={handleDayGain} />
+ <GrowthChart key={chartKey} accountId={accountId!} isManaged={account.isManaged} onImportClick={account.isManaged ? () => document.getElementById("qfx-import")?.scrollIntoView({ behavior:"smooth" }) : undefined} />
  ) : (
  <GhostGrowthChart />
  )}
@@ -6126,7 +6126,7 @@ export function InvestmentAccount() {
  <SectionLabel className="mb-1">
  1 Day {dayGain == null ?"Gain/Loss" : dayGain >= 0 ?"Gain" :"Loss"}
  </SectionLabel>
- <GainCell value={dayGain} size="base" />
+ <GainCell value={dayGain} pct={dayGainPct} size="base" />
  </div>
  <div>
  <SectionLabel className="mb-1">

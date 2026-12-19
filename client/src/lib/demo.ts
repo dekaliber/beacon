@@ -38,6 +38,8 @@ export function scaleInvestmentAccounts(
     totalMarketValue: a.totalMarketValue * f,
     totalCost: a.totalCost * f,
     totalGain: a.totalGain * f,
+    totalDayGain: a.totalDayGain != null ? a.totalDayGain * f : null,
+    prevDayValue: a.prevDayValue != null ? a.prevDayValue * f : null,
     // totalGainPct is a ratio — scaling numerator and denominator equally keeps it unchanged
     holdings: a.holdings.map((h) => scaleHolding(h, f)),
   }));

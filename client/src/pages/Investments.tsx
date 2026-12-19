@@ -1167,9 +1167,12 @@ if (!displayAccounts) return <BeaconLoader />;
  const totalDayGain = dayGainStale
  ? null
  : investmentAccounts.reduce((sum, a) => sum + (a.totalDayGain ?? 0), 0);
+ // Measured on the capital the change was earned on (each account's holdings and
+ // settlement cash at the previous close), the same footing as each account's badge.
+ const prevDayValue = investmentAccounts.reduce((sum, a) => sum + (a.prevDayValue ?? 0), 0);
  const totalDayGainPct =
- totalDayGain != null && totalPortfolioValue > 0
- ? (totalDayGain / totalPortfolioValue) * 100
+ totalDayGain != null && prevDayValue > 0
+ ? (totalDayGain / prevDayValue) * 100
  : null;
 
  // ── Asset Composition breakdown ──────────────────────────────────────────
