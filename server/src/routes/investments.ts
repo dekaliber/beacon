@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../db/client.js";
 import { getMetadata as getTiingoMeta, getDividendScanResult } from "../services/tiingo.js";
+import { recheckManagedPendingDividends } from "../services/dividendShares.js";
 import { searchCoins, getMarketChart, getDailySnapshot } from "../services/coingecko.js";
 import { fetchYahooSettledClose, fetchYahooHistory, fetchYahooClosingPrice, fetchYahooMeta } from "../services/yahoo.js";
 import { deactivateIfOrphaned, openHoldingWhere } from "./instruments.js";
@@ -2762,6 +2763,14 @@ investmentRoutes.post("/qfx-import/:accountId", async (req, res) => {
         prisma.investmentLot.create({ data: { holdingId, quantity: netShares, costPerShare, acquiredDate: null } }),
       ]);
       await refreshTickerPrice(ticker);
+    }
+
+    // The trades are saved by now, so a failure here must not fail the import;
+    // the next dividend scan runs the same check.
+    try {
+      await recheckManagedPendingDividends(accountId);
+    } catch (err) {
+      console.error("Pending dividend recheck after QFX import failed", err);
     }
 
     res.json({ imported: result.count, total: transactions.length });

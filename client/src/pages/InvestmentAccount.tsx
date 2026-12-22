@@ -5884,7 +5884,7 @@ export function InvestmentAccount() {
  const [activeTab, setActiveTab] = useState<"holdings" |"activity">(
  searchParams.get("tab") ==="activity" ?"activity" :"holdings"
  );
- const { notifications } = useNotifications();
+ const { notifications, refetch: refetchNotifications } = useNotifications();
  const hasActivityNotification = notifications?.pendingDividends.some(
  (g) => g.accountId === accountId
  ) ?? false;
@@ -6490,7 +6490,7 @@ export function InvestmentAccount() {
  </div>
  <p className="tp-caption">Import QFX to enable the growth chart</p>
  </div>
- <QfxImportPanel accountId={accountId!} onImported={() => { refetch(); refreshChart(); }} />
+ <QfxImportPanel accountId={accountId!} onImported={() => { refetch(); refreshChart(); refetchNotifications(); }} />
  </Card>
  </div>
  )}

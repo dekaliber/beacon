@@ -2,6 +2,11 @@ import { Router } from "express";
 import { prisma } from "../db/client.js";
 import { z } from "zod";
 import { getDividendScanResult, type DividendEvent } from "../services/tiingo.js";
+import {
+  estimateDividendTotal,
+  getDividendEligibleShares,
+  recheckManagedPendingDividends,
+} from "../services/dividendShares.js";
 import { backfillUnlinkedHoldings, reactivateMislinkedInstruments } from "./instruments.js";
 import { getUserId } from "../middleware/auth.js";
 import { defaultDepositAccountId, DEPOSIT_DEFAULT_SELECT } from "../lib/incomeDeposit.js";
@@ -20,53 +25,6 @@ const INCOME_INCLUDE = {
 } as const;
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
-
-/**
- * Returns shares owned for a holding on a given date.
- *
- * Primary source: InvestmentActivity records (PURCHASE/SALE), which are created
- * when the user records buys/sells through the app's sell flow.
- *
- * Fallback: InvestmentLot records, which are what most holdings use — lots are
- * created directly via the Add Lot UI or the import flow without a corresponding
- * activity record. Lots with acquiredDate <= exDate are counted; lots with no
- * acquiredDate (managed/robo-advisor) are always counted since we have no timing info.
- */
-async function getSharesAtDate(holdingId: string, date: Date): Promise<number> {
-  // Try activity-based count first (accurate for holdings with full buy/sell history)
-  const activities = await prisma.investmentActivity.findMany({
-    where: {
-      holdingId,
-      date: { lte: date },
-      type: { in: ["PURCHASE", "SALE"] },
-    },
-    select: { type: true, shares: true },
-  });
-
-  const activityTotal = activities.reduce((sum, a) => {
-    if (!a.shares) return sum;
-    return a.type === "PURCHASE"
-      ? sum + Number(a.shares)
-      : sum - Number(a.shares);
-  }, 0);
-
-  if (activityTotal > 0) return activityTotal;
-
-  // Fall back to lot quantities (covers holdings added via Add Lot / import)
-  const lots = await prisma.investmentLot.findMany({
-    where: {
-      holdingId,
-      OR: [
-        { acquiredDate: { lte: date } },
-        { acquiredDate: null },
-      ],
-    },
-    select: { quantity: true },
-  });
-
-  const lotTotal = lots.reduce((sum, lot) => sum + Number(lot.quantity), 0);
-  return Math.max(0, lotTotal);
-}
 
 // How long to wait before retrying a holding whose last attempt was rate-limited or errored.
 const ATTEMPT_RETRY_MS = 60 * 60 * 1000; // 1 hour
@@ -152,6 +110,13 @@ async function runScan(): Promise<void> {
   // the Securities page. Running it here makes the scan self-sufficient.
   await reactivateMislinkedInstruments();
 
+  // Correct pending dividends whose share count predates the latest QFX trades.
+  try {
+    await recheckManagedPendingDividends();
+  } catch (err) {
+    console.error(`[${ts()}] [dividend-scan]: pending dividend recheck failed`, err);
+  }
+
   // Fetch all active, non-manual instruments. For each we will scan its
   // primary ticker AND every alias ticker registered in InstrumentTicker.
   // Holdings are queried per-ticker below so that alias-ticker holdings are
@@ -223,7 +188,7 @@ async function runScan(): Promise<void> {
         // stock LTC), which would otherwise create bogus pending dividends.
         const holdings = await prisma.investmentHolding.findMany({
           where: { ticker, coinGeckoId: null, account: { isActive: true, type: "INVESTMENT" } },
-          select: { id: true, ticker: true, accountId: true, createdAt: true },
+          select: { id: true, ticker: true, accountId: true, createdAt: true, account: { select: { isManaged: true } } },
         });
 
         if (holdings.length === 0) continue;
@@ -299,13 +264,16 @@ async function runScan(): Promise<void> {
               continue;
             }
 
-            const shares = await getSharesAtDate(holding.id, exDate);
+            const shares = await getDividendEligibleShares(
+              { ...holding, isManaged: holding.account.isManaged },
+              exDate,
+            );
             if (shares <= 0) {
               console.log(`[${ts()}] ${tag} [${event.exDate}] ${tickerLabel}@${holding.accountId}: skipped — 0 shares at ex-date`);
               continue;
             }
 
-            const estimatedTotal = parseFloat((shares * event.perShareAmount).toFixed(2));
+            const estimatedTotal = estimateDividendTotal(shares, event.perShareAmount);
 
             // Estimate payment date as ex-date + 4 calendar days.
             // Tiingo's daily price endpoint does not include payment dates, so this
