@@ -56,8 +56,8 @@ const CLASS_TOKENS = [
 ];
 const UNTRACKED_KEY = "untracked";
 const UNTRACKED_COLOR = "var(--color-ink-4)";
-const DEPOSITS_KEY = "__deposits";
-const WITHDRAWALS_KEY = "__withdrawals";
+// Deposits net of withdrawals: the same kind of money movement, so one driver.
+const TRANSFERS_KEY = "__transfers";
 // Dark slate: the one neutral that stays clear of every saved class color
 // (nearest is Cash's gray) and of Untracked's light gray.
 const FLOWS_COLOR = "var(--color-ink-2)";
@@ -89,8 +89,8 @@ const INFLATION_COLOR = "var(--color-chart-8)";
 // driver's size, up or down) fold into one "Other" step.
 const MINOR_SHARE = 0.03;
 
-/** One thing that moved a period's value: an asset class, deposits,
- *  withdrawals, unreconciled cash, or the "Other" group of small ones. */
+/** One thing that moved a period's value: an asset class, net
+ *  transfers, unreconciled cash, or the "Other" group of small ones. */
 type Driver = {
   key: string;
   name: string;
@@ -198,7 +198,8 @@ const chartName = (name: string) => name.replace(/\bInternational\b/g, "Intl");
 
 // ── Drivers ───────────────────────────────────────────────────────────────────
 
-/** Every driver that moved the period by at least a dollar, unsorted. */
+/** Every driver that moved the period by at least a dollar, unsorted, with
+ *  deposits and withdrawals netted into one "Transfers". */
 function periodDrivers(p: PerformancePeriod, palette: Palette): Driver[] {
   const out: Driver[] = [];
   for (const c of p.classes) {
@@ -214,8 +215,10 @@ function periodDrivers(p: PerformancePeriod, palette: Palette): Driver[] {
       income: c.income,
     });
   }
-  if (Math.round(p.deposits) !== 0) out.push({ key: DEPOSITS_KEY, name: "Deposits", color: FLOWS_COLOR, amount: p.deposits });
-  if (Math.round(p.withdrawals) !== 0) out.push({ key: WITHDRAWALS_KEY, name: "Withdrawals", color: FLOWS_COLOR, amount: -p.withdrawals });
+  // Kept even when the two cancel out, so the transfers behind it stay reachable
+  if (Math.round(p.deposits) !== 0 || Math.round(p.withdrawals) !== 0) {
+    out.push({ key: TRANSFERS_KEY, name: "Transfers", color: FLOWS_COLOR, amount: p.deposits - p.withdrawals });
+  }
   if (Math.round(p.fees) !== 0) out.push({ key: FEES_KEY, name: "Fees", color: FEES_COLOR, amount: -p.fees });
   if (Math.round(p.optionsPremiumHeld) !== 0) {
     out.push({ key: PREMIUM_KEY, name: "Untransferred premiums", color: PREMIUM_COLOR, amount: p.optionsPremiumHeld });
@@ -236,7 +239,7 @@ function groupMinor(drivers: Driver[]): Driver[] {
   const major = grouped ? drivers.filter((d) => !minor.includes(d)) : drivers;
   const out = [
     ...major.filter((d) => d.amount > 0).sort((a, b) => b.amount - a.amount),
-    ...major.filter((d) => d.amount < 0).sort((a, b) => a.amount - b.amount),
+    ...major.filter((d) => d.amount <= 0).sort((a, b) => a.amount - b.amount),
   ];
   if (grouped) {
     out.push({
@@ -1429,7 +1432,7 @@ function Waterfall({
 type DetailRow = { key: string; label: string; sub?: string; amount: number; driver?: Driver };
 
 /** What sits behind one waterfall step: holdings for a class, transfers for
- *  deposits or withdrawals, accounts for unreconciled cash, members for Other. */
+ *  the net transfers step, accounts for unreconciled cash, members for Other. */
 function DriverDetail({
   driver: d,
   parent,
@@ -1446,22 +1449,21 @@ function DriverDetail({
   let subtitle: string;
   let rows: DetailRow[];
   const unit = cadence === "monthly" ? "month" : "week";
-  const flowRows = (sign: 1 | -1): DetailRow[] =>
-    p.flows
-      .filter((f) => f.amount * sign > 0)
-      .map((f) => ({
-        key: `${f.date}${f.account}${f.amount}${f.description}`,
-        label: f.description || (sign > 0 ? "Deposit" : "Withdrawal"),
-        sub: `${fmtDay(f.date)} · ${f.account}`,
-        amount: f.amount,
-      }));
 
   if (d.key === OTHER_KEY) {
     subtitle = `Changes each under ${MINOR_SHARE * 100}% of the ${unit}'s total movement`;
     rows = (d.members ?? []).map((m) => ({ key: m.key, label: m.name, amount: m.amount, driver: m }));
-  } else if (d.key === DEPOSITS_KEY || d.key === WITHDRAWALS_KEY) {
-    rows = flowRows(d.key === DEPOSITS_KEY ? 1 : -1);
-    subtitle = `${rows.length} transfer${rows.length === 1 ? "" : "s"} ${d.key === DEPOSITS_KEY ? "in" : "out"}`;
+  } else if (d.key === TRANSFERS_KEY) {
+    rows = p.flows.map((f) => ({
+      key: `${f.date}${f.account}${f.amount}${f.description}`,
+      label: f.description || (f.amount > 0 ? "Deposit" : "Withdrawal"),
+      sub: `${fmtDay(f.date)} · ${f.account}`,
+      amount: f.amount,
+    }));
+    const parts: string[] = [];
+    if (Math.round(p.deposits) !== 0) parts.push(`Deposits ${signed(p.deposits)}`);
+    if (Math.round(p.withdrawals) !== 0) parts.push(`Withdrawals ${signed(-p.withdrawals)}`);
+    subtitle = parts.join(" · ");
   } else if (d.key === FEES_KEY) {
     rows = p.feeItems.map((f) => ({
       key: `${f.date}${f.account}${f.amount}${f.description}`,
