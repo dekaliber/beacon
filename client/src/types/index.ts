@@ -234,7 +234,8 @@ export interface BudgetPanel {
   mtdFuture: number;                 // known future MTD spend (date > today, within month)
   normalizedYTD: number;             // timing-adjusted figure for run-rate
   projectedAnnual: number;           // expected full-year spend
-  remaining: number;                 // budget - recurring annual costs - discretionary spent (can be negative)
+  knownAnnual: number;               // spent so far + recurring still to come + scheduled one-offs
+  remaining: number;                 // budget - knownAnnual (can be negative)
   remainingFull: number;             // budget - total actual spend to date (can be negative)
   percentAboveBelow: number;         // run-rate ratio minus 1 (e.g. 0.032 = 3.2% over)
   chart: BudgetChart;

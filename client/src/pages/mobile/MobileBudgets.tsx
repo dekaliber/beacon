@@ -298,18 +298,19 @@ function ProjectionModal({ onClose }: { onClose: () => void }) {
             <h4 className="mb-1.5 font-semibold text-foreground">Expenses that end before year-end</h4>
             <p className="text-muted-foreground leading-relaxed">
               If a recurring expense has an end date before December 31st, the projection only
-              counts the portion of the year it's active — and the pace calculation only measures
-              you against the budget for that window.
+              counts the payments made while it was active. Those payments stay in the projection
+              after the expense ends, and no new ones are added.
             </p>
           </section>
 
           <section>
             <h4 className="mb-1.5 font-semibold text-foreground">One-off purchases</h4>
             <p className="text-muted-foreground leading-relaxed">
-              Anything not linked to a recurring rule is treated as discretionary spend. These are
-              projected linearly based on your average daily spending so far this year, so a large
-              one-time purchase like a TV does move the run rate — by design, since it reflects
-              real money spent.
+              Anything not linked to a recurring rule is treated as discretionary spend. The
+              projection adds up what you've spent so far, any one-off expenses or refunds you've
+              already entered for later this year, and your average daily spending for the days
+              left. A large one-time purchase like a TV does raise that daily average — by design,
+              since it reflects real money spent.
             </p>
           </section>
         </div>
@@ -353,7 +354,7 @@ function ForecastRangeModal({ onClose }: { onClose: () => void }) {
           <section>
             <h4 className="mb-1.5 font-semibold text-foreground">How it's calculated</h4>
             <p className="text-muted-foreground leading-relaxed">
-              The spread is the standard deviation of your completed monthly totals, scaled by the square root of the number of months remaining. The final range is the annual projection ± that spread.
+              The spread is the standard deviation of your completed monthly totals, scaled by the square root of the number of months remaining. The final range is the annual projection ± that spread. The low end never drops below what you've already spent plus what's already scheduled.
             </p>
           </section>
           <section>
@@ -493,7 +494,7 @@ function BudgetPanelSection({
     const avg      = completedMonthlyAmounts.reduce((a, b) => a + b, 0) / completedMonthlyAmounts.length;
     const variance = completedMonthlyAmounts.reduce((sum, x) => sum + Math.pow(x - avg, 2), 0) / completedMonthlyAmounts.length;
     const spread   = Math.sqrt(variance) * Math.sqrt(Math.max(monthsRemaining, 0));
-    projectionLow  = Math.max(0, panel.projectedAnnual - spread);
+    projectionLow  = Math.max(0, panel.knownAnnual, panel.projectedAnnual - spread);
     projectionHigh = panel.projectedAnnual + spread;
   }
 
