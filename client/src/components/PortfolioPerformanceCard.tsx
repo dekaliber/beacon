@@ -86,8 +86,11 @@ const BENCHMARK_COLOR = "var(--color-ink-3)";
 const INFLATION_COLOR = "var(--color-chart-8)";
 
 // Drivers below this share of a period's total movement (the sum of every
-// driver's size, up or down) fold into one "Other" step.
+// driver's size, up or down) fold into one "Other" step. Monthly, so does
+// anything below the dollar minimum, which keeps a quiet month from listing many
+// tiny ones; weekly changes are typically too small for it.
 const MINOR_SHARE = 0.03;
+const MINOR_MIN_MONTHLY = 3000;
 
 /** One thing that moved a period's value: an asset class, net
  *  transfers, unreconciled cash, or the "Other" group of small ones. */
@@ -100,6 +103,14 @@ type Driver = {
   income?: number;
   members?: Driver[];
 };
+
+/** The size below which a period's drivers count as small: the share of
+ *  total movement or, monthly, the dollar minimum if larger. */
+const minorCutoff = (drivers: Driver[], cadence: PerformanceCadence) =>
+  Math.max(
+    drivers.reduce((s, d) => s + Math.abs(d.amount), 0) * MINOR_SHARE,
+    cadence === "monthly" ? MINOR_MIN_MONTHLY : 0,
+  );
 
 type Palette = Map<string, { name: string; color: string }>;
 
@@ -232,9 +243,9 @@ function periodDrivers(p: PerformancePeriod, palette: Palette): Driver[] {
 /** Gains largest first, then losses largest first, with the small ones folded
  *  into a trailing "Other". A lone small driver keeps its own step: an
  *  "Other (1)" would only hide its name. */
-function groupMinor(drivers: Driver[]): Driver[] {
-  const total = drivers.reduce((s, d) => s + Math.abs(d.amount), 0);
-  const minor = drivers.filter((d) => Math.abs(d.amount) < total * MINOR_SHARE);
+function groupMinor(drivers: Driver[], cadence: PerformanceCadence): Driver[] {
+  const cutoff = minorCutoff(drivers, cadence);
+  const minor = drivers.filter((d) => Math.abs(d.amount) < cutoff);
   const grouped = minor.length >= 2;
   const major = grouped ? drivers.filter((d) => !minor.includes(d)) : drivers;
   const out = [
@@ -632,11 +643,11 @@ function PerformanceBody({
           topGain: ups.reduce<Driver | null>((best, d) => (!best || d.amount > best.amount ? d : best), null),
           topLoss: downs.reduce<Driver | null>((worst, d) => (!worst || d.amount < worst.amount ? d : worst), null),
           all,
-          drivers: groupMinor(all),
+          drivers: groupMinor(all, cadence),
         };
       }),
     ];
-  }, [periods, palette, monthly, data.baseline, data.baselineValue, data.benchmark, data.inflation, showBenchmark, showInflation, inflationStart]);
+  }, [periods, palette, cadence, monthly, data.baseline, data.baselineValue, data.benchmark, data.inflation, showBenchmark, showInflation, inflationStart]);
   const rowByEnd = useMemo(() => new Map(rows.map((r) => [r.end, r])), [rows]);
 
   const hasBenchmark = rows.some((r) => r.benchmark != null);
@@ -1068,11 +1079,11 @@ function ValueTooltip({ active, payload, benchmarkName, inflationName, placement
 }
 
 /** One side of a period's change: its drivers largest first, the small ones
- *  (by the same share as the waterfall's "Other") folded into an "Other" line. */
-function side(all: Driver[], sign: 1 | -1): Driver[] {
-  const total = all.reduce((s, d) => s + Math.abs(d.amount), 0);
+ *  (by the same cutoff as the waterfall's "Other") folded into an "Other" line. */
+function side(all: Driver[], sign: 1 | -1, cadence: PerformanceCadence): Driver[] {
+  const cutoff = minorCutoff(all, cadence);
   const ds = all.filter((d) => d.amount * sign > 0);
-  const minor = ds.filter((d) => Math.abs(d.amount) < total * MINOR_SHARE);
+  const minor = ds.filter((d) => Math.abs(d.amount) < cutoff);
   const grouped = minor.length >= 2;
   const out = (grouped ? ds.filter((d) => !minor.includes(d)) : ds).sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
   if (grouped) {
@@ -1107,8 +1118,8 @@ function GrossTooltip({ active, payload, cadence, placement, onWidth }: any) {
   const row = payload[0].payload as Row;
   const p = row.period;
   if (!p) return null;
-  const gains = side(row.all, 1);
-  const losses = side(row.all, -1);
+  const gains = side(row.all, 1, cadence);
+  const losses = side(row.all, -1, cadence);
   return (
     <TipBox placement={placement} onWidth={onWidth} className="min-w-[220px]">
       <p className="mb-1.5 font-semibold text-foreground">{periodTitle(p, cadence)}</p>
@@ -1451,7 +1462,10 @@ function DriverDetail({
   const unit = cadence === "monthly" ? "month" : "week";
 
   if (d.key === OTHER_KEY) {
-    subtitle = `Changes each under ${MINOR_SHARE * 100}% of the ${unit}'s total movement`;
+    const share = `${MINOR_SHARE * 100}% of the ${unit}'s total movement`;
+    subtitle = cadence === "monthly"
+      ? `Changes each under ${money(MINOR_MIN_MONTHLY)} or ${share}, whichever is larger`
+      : `Changes each under ${share}`;
     rows = (d.members ?? []).map((m) => ({ key: m.key, label: m.name, amount: m.amount, driver: m }));
   } else if (d.key === TRANSFERS_KEY) {
     rows = p.flows.map((f) => ({
