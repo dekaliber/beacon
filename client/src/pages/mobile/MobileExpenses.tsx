@@ -390,6 +390,10 @@ function MobileExpenseModal({
   );
   const today = localToday();
   const isEditing = expense != null;
+  const isOffset = !!expense?.parentExpenseId;
+  // The iOS decimal keypad has no minus key, so negative amounts (offsets,
+  // refunds) get the full keyboard to keep the sign editable.
+  const isNegativeAmount = expense != null && parseFloat(expense.amount) < 0;
 
   useEffect(() => {
     if (open) {
@@ -459,7 +463,7 @@ function MobileExpenseModal({
         recurrenceRuleId = rule.id;
       }
       const data: Record<string, unknown> = {
-        amount: parseAmount(fd.get("amount") as string),
+        amount,
         description: fd.get("description") as string,
         vendor: fd.get("vendor") as string,
         date: fd.get("date") as string,
@@ -492,7 +496,7 @@ function MobileExpenseModal({
     <div className="fixed inset-0 z-[60] flex flex-col bg-background">
       {/* Header */}
       <div className="flex h-14 shrink-0 items-center justify-between border-b border-border px-4">
-        <h2 className="tp-panel-title">{isEditing ? "Edit Expense" : "Add Expense"}</h2>
+        <h2 className="tp-panel-title">{isOffset ? "Edit Offset" : isEditing ? "Edit Expense" : "Add Expense"}</h2>
         <button
           type="button"
           onClick={onClose}
@@ -522,7 +526,7 @@ function MobileExpenseModal({
                 <input
                   name="amount"
                   type="text"
-                  inputMode="decimal"
+                  inputMode={isNegativeAmount ? "text" : "decimal"}
                   placeholder="0.00"
                   defaultValue={expense ? parseFloat(expense.amount).toFixed(2) : undefined}
                   className="w-full rounded-md border border-border py-2.5 pl-7 pr-3 text-sm focus:border-primary focus:outline-none"
@@ -670,7 +674,7 @@ function MobileExpenseModal({
                   </button>
 
                   {/* Recurring tile — hidden for offset children */}
-                  {!expense?.parentExpenseId && (
+                  {!isOffset && (
                     <div>
                       <button
                         type="button"
@@ -795,7 +799,7 @@ function MobileExpenseModal({
                 type="button"
                 onClick={() => setConfirmDelete(true)}
                 className="rounded-md border border-border p-2.5 text-muted-foreground hover:border-down hover:text-down transition-colors"
-                aria-label="Delete expense"
+                aria-label={isOffset ? "Delete offset" : "Delete expense"}
               >
                 <Trash2 className="h-4 w-4" />
               </button>
@@ -901,7 +905,10 @@ function ExpenseRow({
     const gray = parentFullyOffset ? "text-ink-4" : "text-muted-foreground";
     const grayDim = parentFullyOffset ? "text-ink-4/70" : "text-muted-foreground/70";
     return (
-      <div className={`flex items-start gap-2 px-4 py-2 ${borderLeft}`}>
+      <div
+        className={`flex items-start gap-2 px-4 py-2 ${borderLeft} ${onTap ? "cursor-pointer active:opacity-60" : ""}`}
+        onClick={onTap}
+      >
         <CornerDownRight className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${gray}`} />
         <div className="flex min-w-0 flex-1 items-start justify-between gap-3">
           <div className="min-w-0">
@@ -1751,7 +1758,7 @@ export function MobileExpenses() {
                     <React.Fragment key={item.expense.id}>
                       <ExpenseRow expense={item.expense} onTap={() => setEditingExpense(item.expense)} />
                       {item.expense.offsets?.map((offset) => (
-                        <ExpenseRow key={offset.id} expense={offset} isOffset parentFullyOffset={isFullyOffset(item.expense)} />
+                        <ExpenseRow key={offset.id} expense={offset} isOffset parentFullyOffset={isFullyOffset(item.expense)} onTap={() => setEditingExpense(offset)} />
                       ))}
                     </React.Fragment>
                   );
@@ -1762,7 +1769,7 @@ export function MobileExpenses() {
                       <React.Fragment key={expense.id}>
                         <ExpenseRow expense={expense} groupAccent={isPrimary ? "primary" : "secondary"} onTap={() => setEditingExpense(expense)} />
                         {expense.offsets?.map((offset) => (
-                          <ExpenseRow key={offset.id} expense={offset} isOffset groupAccent={isPrimary ? "primary" : "secondary"} parentFullyOffset={isFullyOffset(expense)} />
+                          <ExpenseRow key={offset.id} expense={offset} isOffset groupAccent={isPrimary ? "primary" : "secondary"} parentFullyOffset={isFullyOffset(expense)} onTap={() => setEditingExpense(offset)} />
                         ))}
                       </React.Fragment>
                     ))}
