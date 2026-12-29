@@ -475,6 +475,8 @@ export const getQfxLastDate = (accountId: string) =>
 // ── Realized Gain Snapshots ───────────────────────────────────────────────
 export const getAllGainSnapshots = (year: number) =>
   api.get<RealizedGainSnapshotWithAccount[]>(`/investments/gain-snapshots?year=${year}`);
+export const getRecentPurchases = () =>
+  api.get<import("../types").RecentPurchases>(`/investments/recent-purchases?today=${localToday()}`);
 export const getWashSales = (year?: number) =>
   api.get<import("../types").WashReport>(`/investments/wash-sales${year != null ? `?year=${year}` : ""}`);
 export const getGainSnapshot = (accountId: string, year?: number) =>

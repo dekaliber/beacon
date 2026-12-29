@@ -54,6 +54,24 @@ test("pre-sale buy still held after a FIFO sale is a replacement", () => {
   assert.equal(sale(detectWashSales(acts, accounts), s.id)!.wash!.disallowedLoss, 800);
 });
 
+test("selling part of a single recent lot is not a wash sale (Rev. Rul. 56-602)", () => {
+  const buy = act({ type: "PURCHASE", accountId: "tax" }, "2026-02-20", 100);
+  const s = act({ type: "SALE", accountId: "tax", shortTermGain: -400 }, "2026-03-01", 50);
+  assert.equal(detectWashSales([buy, s], accounts).sales.length, 0);
+  // Buying more afterwards still triggers it.
+  const rebuy = act({ type: "PURCHASE", accountId: "tax" }, "2026-03-10", 20);
+  const w = sale(detectWashSales([buy, s, rebuy], accounts), s.id)!.wash!;
+  assert.equal(w.matchedShares, 20);
+  assert.equal(w.replacements[0].activityId, rebuy.id);
+});
+
+test("shares kept from a recent lot still replace shares sold from an older lot", () => {
+  const old = act({ type: "PURCHASE", accountId: "tax" }, "2025-01-01", 100);
+  const recent = act({ type: "PURCHASE", accountId: "tax" }, "2026-02-20", 100);
+  const s = act({ type: "SALE", accountId: "tax", longTermGain: -1500 }, "2026-03-01", 150); // FIFO: all of old, 50 of recent
+  assert.equal(sale(detectWashSales([old, recent, s], accounts), s.id)!.wash!.matchedShares, 50);
+});
+
 test("recorded dispositions override FIFO", () => {
   const old = act({ type: "PURCHASE", accountId: "tax" }, "2025-01-01", 100);
   const recent = act({ type: "PURCHASE", accountId: "tax" }, "2026-02-20", 100);

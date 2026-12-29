@@ -14,6 +14,9 @@
 //   before that table existed have none and consume FIFO instead.
 // - A pre-sale purchase can only be a replacement with shares still held
 //   after the sale (so the shares just sold never replace themselves).
+// - Shares kept from a lot don't replace shares sold from that same lot: selling
+//   part of a single recent lot isn't a wash sale (Rev. Rul. 56-602). They can
+//   still replace shares the sale took from other lots.
 // - Each replacement share covers at most one loss share; losses match the
 //   earliest eligible purchases first.
 // - When a purchase is later sold, the shares carrying a deferred loss are
@@ -301,7 +304,9 @@ export function detectWashSales(
         if (Math.abs(p.row.day - r.day) > WASH_WINDOW_DAYS) continue;
         // Pre-sale buys only count with shares still held after this sale
         // (later buys are untouched yet, so `remaining` is all their shares).
-        const take = Math.min(p.remaining - p.matchedHeld, need);
+        // Shares kept from a lot can't replace shares sold from it.
+        const soldFromLot = consumed.reduce((s, c) => (c.p === p ? s + c.shares : s), 0);
+        const take = Math.min(p.remaining - p.matchedHeld, need, r.shares - soldFromLot);
         if (take <= EPS) continue;
         p.matchedHeld += take;
         need -= take;

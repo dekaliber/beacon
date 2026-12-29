@@ -14,6 +14,7 @@ import { scaleInvestmentAccounts, scaleAllocationSummary } from"@/lib/demo";
 import type { InvestmentAccountSummary, AllocationSummary, AllocationItem, WithdrawalSummary, InvestmentSettings } from"@/types";
 import { BeaconLoader } from"@/components/BeaconLoader";
 import { PortfolioPerformanceCard } from"@/components/PortfolioPerformanceCard";
+import { RecentPurchasesCard } from"@/components/RecentPurchasesCard";
 import { SectionLabel, StatValue, DisplayStat, FieldLabel } from"@/components/Typography";
 
 // ── Allocation card ──────────────────────────────────────────────────────────
@@ -1406,6 +1407,9 @@ if (!displayAccounts) return <BeaconLoader />;
 
  {/* Performance over time */}
  {displayAccounts.length > 0 && <PortfolioPerformanceCard />}
+
+ {/* Recent purchases + potential wash sales */}
+ {displayAccounts.length > 0 && <RecentPurchasesCard />}
 
  {/* Empty state */}
  {displayAccounts.length === 0 && (

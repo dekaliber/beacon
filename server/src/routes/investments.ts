@@ -10,7 +10,8 @@ import { deactivateIfOrphaned, openHoldingWhere } from "./instruments.js";
 import { isTradingDay, etDateParts } from "../lib/marketHolidays.js";
 import { getUserId } from "../middleware/auth.js";
 import { parseLocalDate } from "../lib/localDate.js";
-import { detectWashSales } from "../lib/washSales.js";
+import { detectWashSales, WASH_WINDOW_DAYS } from "../lib/washSales.js";
+import { addDays, findWashRisks } from "../lib/washRisk.js";
 import { purchaseIdsForLots, recordSaleLotDispositions } from "../lib/saleLotDispositions.js";
 import { defaultDepositAccountId } from "../lib/incomeDeposit.js";
 import { clientDayOr, recordCashBalance, recordManualValuation } from "../lib/cashHistory.js";
@@ -4504,7 +4505,121 @@ function serializeSnapshot(s: any) {
   };
 }
 
-// GET /api/investments/gain-snapshots?year=2026 — all snapshots for a given year
+// Everything detectWashSales replays: all the user's investment accounts (hidden
+// ones too) with their purchases, sales, and recorded sale lots.
+async function loadWashInputs(userId: string) {
+  const accounts = await prisma.account.findMany({
+    where: { userId, type: "INVESTMENT" },
+    select: { id: true, name: true, isManaged: true, isTaxAdvantaged: true },
+  });
+  const accountIds = accounts.map((a) => a.id);
+  const [activities, dispositions] = await Promise.all([
+    prisma.investmentActivity.findMany({
+      where: { accountId: { in: accountIds }, type: { in: ["PURCHASE", "SALE"] } },
+      select: { id: true, accountId: true, ticker: true, type: true, date: true, shares: true, shortTermGain: true, longTermGain: true, lotId: true },
+    }),
+    prisma.saleLotDisposition.findMany({
+      where: { saleActivity: { accountId: { in: accountIds } } },
+      select: { saleActivityId: true, purchaseActivityId: true, acquiredDate: true, shares: true },
+    }),
+  ]);
+  const num = (d: Prisma.Decimal | null) => (d != null ? parseFloat(d.toString()) : null);
+  return {
+    accounts,
+    activities: activities.map((a) => ({ ...a, shares: num(a.shares), shortTermGain: num(a.shortTermGain), longTermGain: num(a.longTermGain) })),
+    dispositions: dispositions.map((d) => ({ ...d, shares: num(d.shares)! })),
+  };
+}
+
+// ── GET /api/investments/recent-purchases?today=YYYY-MM-DD ────────────────
+// Stock, ETF, and mutual fund purchases in the last 30 days across self-directed
+// accounts, plus the wash sales that selling today's loss lots would cause (see
+// lib/washRisk.ts). Managed accounts are left out, as in the wash-sale report.
+const NON_SECURITY_TYPES = new Set(["Crypto", "Money Market"]);
+
+investmentRoutes.get("/recent-purchases", async (req, res) => {
+  const parsed = z.object({ today: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }).safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: { message: "today must be YYYY-MM-DD" } });
+  try {
+    const userId = getUserId(req);
+    const { today } = parsed.data;
+    const since = addDays(today, -WASH_WINDOW_DAYS);
+    const { accounts, activities, dispositions } = await loadWashInputs(userId);
+    const selfDirectedIds = accounts.filter((a) => !a.isManaged).map((a) => a.id);
+
+    const [purchases, holdings] = await Promise.all([
+      prisma.investmentActivity.findMany({
+        // Stored dates are instants on the intended calendar day (its UTC date part).
+        where: {
+          accountId: { in: selfDirectedIds },
+          type: "PURCHASE",
+          date: { gte: new Date(`${since}T00:00:00Z`), lt: new Date(`${addDays(today, 1)}T00:00:00Z`) },
+        },
+        include: {
+          account: { select: { id: true, name: true, isTaxAdvantaged: true } },
+          lot: { select: { fromOptionsPositionId: true } },
+        },
+        orderBy: [{ date: "desc" }, { createdAt: "desc" }],
+      }),
+      prisma.investmentHolding.findMany({
+        where: { accountId: { in: selfDirectedIds } },
+        select: { accountId: true, ticker: true, name: true, type: true, coinGeckoId: true, lots: true },
+      }),
+    ]);
+
+    // By ticker, not by the purchase's own holding: that link is cleared once the
+    // position is closed, while another account may still hold the ticker.
+    const infoByTicker = new Map(holdings.map((h) => [h.ticker.toUpperCase(), h]));
+    const isSecurity = (ticker: string) => {
+      const h = infoByTicker.get(ticker.toUpperCase());
+      return !STABLE_NAV_TICKERS.has(ticker.toUpperCase()) && !h?.coinGeckoId && !NON_SECURITY_TYPES.has(h?.type ?? "");
+    };
+
+    const lots = holdings.filter((h) => isSecurity(h.ticker)).flatMap((h) =>
+      h.lots.map((l) => ({
+        id: l.id,
+        accountId: h.accountId,
+        ticker: h.ticker,
+        name: h.name,
+        quantity: parseFloat(l.quantity.toString()),
+        costPerShare: parseFloat(l.costPerShare.toString()),
+        acquiredDate: l.acquiredDate,
+      }))
+    );
+    const prices = await prisma.tickerPrice.findMany({
+      where: { ticker: { in: [...new Set(lots.map((l) => l.ticker))] } },
+      select: { ticker: true, price: true },
+    });
+
+    res.json({
+      since,
+      purchases: purchases.filter((p) => isSecurity(p.ticker)).map((p) => ({
+        id: p.id,
+        date: p.date.toISOString().slice(0, 10),
+        ticker: p.ticker,
+        name: infoByTicker.get(p.ticker.toUpperCase())?.name ?? null,
+        accountId: p.account.id,
+        accountName: p.account.name,
+        shares: p.shares != null ? parseFloat(p.shares.toString()) : null,
+        pricePerShare: p.pricePerShare != null ? parseFloat(p.pricePerShare.toString()) : null,
+        amount: parseFloat(p.amount.toString()),
+        source: p.notes?.startsWith("DRIP") ? "REINVESTED" : p.lot?.fromOptionsPositionId ? "ASSIGNED" : null,
+      })),
+      washRisks: findWashRisks(
+        lots,
+        new Map(prices.map((p) => [p.ticker.toUpperCase(), parseFloat(p.price.toString())])),
+        activities,
+        accounts,
+        dispositions,
+        today
+      ),
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: { message: "Failed to fetch recent purchases" } });
+  }
+});
+
 // ── GET /api/investments/wash-sales?year= ─────────────────────────────────
 // Wash-sale report (see lib/washSales.ts): loss sales disallowed by a
 // same-ticker purchase within ±30 days, deferred losses released when the
@@ -4515,27 +4630,8 @@ investmentRoutes.get("/wash-sales", async (req, res) => {
   try {
     const userId = getUserId(req);
     const year = req.query.year ? parseInt(req.query.year as string, 10) : null;
-    const accounts = await prisma.account.findMany({
-      where: { userId, type: "INVESTMENT" },
-      select: { id: true, name: true, isManaged: true, isTaxAdvantaged: true },
-    });
-    const accountIds = accounts.map((a) => a.id);
-    const [activities, dispositions] = await Promise.all([
-      prisma.investmentActivity.findMany({
-        where: { accountId: { in: accountIds }, type: { in: ["PURCHASE", "SALE"] } },
-        select: { id: true, accountId: true, ticker: true, type: true, date: true, shares: true, shortTermGain: true, longTermGain: true, lotId: true },
-      }),
-      prisma.saleLotDisposition.findMany({
-        where: { saleActivity: { accountId: { in: accountIds } } },
-        select: { saleActivityId: true, purchaseActivityId: true, acquiredDate: true, shares: true },
-      }),
-    ]);
-    const num = (d: Prisma.Decimal | null) => (d != null ? parseFloat(d.toString()) : null);
-    const report = detectWashSales(
-      activities.map((a) => ({ ...a, shares: num(a.shares), shortTermGain: num(a.shortTermGain), longTermGain: num(a.longTermGain) })),
-      accounts,
-      dispositions.map((d) => ({ ...d, shares: num(d.shares)! }))
-    );
+    const { accounts, activities, dispositions } = await loadWashInputs(userId);
+    const report = detectWashSales(activities, accounts, dispositions);
     res.json(year != null ? { ...report, sales: report.sales.filter((s) => s.saleDate.startsWith(`${year}-`)) } : report);
   } catch (err) {
     console.error(err);
@@ -4543,6 +4639,7 @@ investmentRoutes.get("/wash-sales", async (req, res) => {
   }
 });
 
+// GET /api/investments/gain-snapshots?year=2026 — all snapshots for a given year
 investmentRoutes.get("/gain-snapshots", async (req, res) => {
   try {
     const userId = getUserId(req);

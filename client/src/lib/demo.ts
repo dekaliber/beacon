@@ -1,4 +1,4 @@
-import type { InvestmentAccountSummary, InvestmentHolding, AllocationSummary, GrowthPoint, ManualInvestment, PerformanceData } from "@/types";
+import type { InvestmentAccountSummary, InvestmentHolding, AllocationSummary, GrowthPoint, ManualInvestment, PerformanceData, RecentPurchases } from "@/types";
 
 export const DEMO_SCALE_KEY = "beacon_demo_scale";
 export const DEMO_MODE_KEY = "beacon_demo_mode";
@@ -97,6 +97,24 @@ export function scalePerformance(d: PerformanceData, f: number): PerformanceData
       optionsPremiumHeld: p.optionsPremiumHeld * f,
       optionsPremiumHeldAtStart: p.optionsPremiumHeldAtStart * f,
       optionsPremiumItems: p.optionsPremiumItems.map((x) => ({ ...x, amount: x.amount * f })),
+    })),
+  };
+}
+
+export function scaleRecentPurchases(d: RecentPurchases, f: number): RecentPurchases {
+  return {
+    ...d,
+    // Share counts stay as they are; prices scale, as in scaleHolding
+    purchases: d.purchases.map((p) => ({
+      ...p,
+      amount: p.amount * f,
+      pricePerShare: p.pricePerShare != null ? p.pricePerShare * f : null,
+    })),
+    washRisks: d.washRisks.map((r) => ({
+      ...r,
+      unrealizedLoss: r.unrealizedLoss * f,
+      disallowedLoss: r.disallowedLoss * f,
+      permanentlyDisallowed: r.permanentlyDisallowed * f,
     })),
   };
 }

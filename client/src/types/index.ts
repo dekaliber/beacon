@@ -437,6 +437,43 @@ export interface WashReport {
   purchases: WashPurchaseInfo[];
 }
 
+export interface RecentPurchase {
+  id: string;
+  date: string; // YYYY-MM-DD
+  ticker: string;
+  name: string | null;
+  accountId: string;
+  accountName: string;
+  shares: number | null;
+  pricePerShare: number | null;
+  amount: number;
+  source: "REINVESTED" | "ASSIGNED" | null;
+}
+
+/** What selling a ticker's loss lots today would do (server lib/washRisk.ts). */
+export interface WashRisk {
+  ticker: string;
+  name: string;
+  lossShares: number;
+  unrealizedLoss: number; // positive
+  lossAccounts: string[];
+  /** 0 = only a wash sale if some of the recent lots are kept. */
+  disallowedLoss: number;
+  permanentlyDisallowed: number;
+  fullExitAvoids: boolean;
+  recentShares: number;
+  lastPurchaseDate: string;
+  recentAccounts: string[];
+  /** First day a loss sale is outside the window. */
+  clearDate: string;
+}
+
+export interface RecentPurchases {
+  since: string;
+  purchases: RecentPurchase[];
+  washRisks: WashRisk[];
+}
+
 export interface InvestmentAccountSummary {
   id: string;
   name: string;

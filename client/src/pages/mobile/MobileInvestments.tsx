@@ -21,6 +21,7 @@ import type {
 } from "@/types";
 import { BeaconLoader } from "@/components/BeaconLoader";
 import { Card } from "@/components/Card";
+import { RecentPurchasesCard } from "@/components/RecentPurchasesCard";
 import { SectionLabel, StatValue, DisplayStat } from "@/components/Typography";
 
 type AllocationFilter = "all" | "taxable" | "tax-advantaged";
@@ -900,6 +901,8 @@ export function MobileInvestments() {
                 {investmentAccounts.map(renderAccountCard)}
               </Card>
             )}
+
+            <RecentPurchasesCard className="rounded-xl p-4" />
 
             {/* Withdrawal Rate */}
             <Card className="rounded-xl p-4">
