@@ -24,6 +24,7 @@ import type { Account, Category, Income } from"@/types";
 import { BeaconLoader } from"@/components/BeaconLoader";
 import { SectionLabel, ColumnHeader } from"@/components/Typography";
 import { ItemTypeahead } from"@/components/ItemTypeahead";
+import { selectableAccounts } from"@/lib/selectableAccounts";
 import { ToastContainer, useToast } from"@/components/Toast";
 import { ApiError } from"@/api/client";
 import { useIncomeDepositFields, landingAccount, landingDate, depositedElsewhere } from"@/lib/incomeDeposit";
@@ -838,7 +839,8 @@ export function IncomePage() {
  return () => document.removeEventListener("keydown", handleKeyDown);
  }, [modalOpen, importModalOpen]);
 
- const eligibleAccounts = (accounts ?? []).filter((a) => INCOME_ACCOUNT_TYPES.includes(a.type) && !a.isHidden);
+ const eligibleAccounts = (accounts ?? []).filter((a) => INCOME_ACCOUNT_TYPES.includes(a.type));
+ const visibleAccounts = eligibleAccounts.filter((a) => !a.isHidden);
  const categories = useMemo(() => incomeCategories ?? [], [incomeCategories]);
  const manualCategories = useMemo(() => assignableCategories(categories, null), [categories]);
 
@@ -1044,16 +1046,16 @@ export function IncomePage() {
  }, [upcomingIncomes, toggleSelect, selectedIds]);
 
  const accountFilterOptions = useMemo<MultiSelectOption[]>(() => {
- const personal = eligibleAccounts
+ const personal = visibleAccounts
  .filter((a) => !a.isJoint)
  .sort((a, b) => a.name.localeCompare(b.name))
  .map((a) => ({ id: a.id, label: a.name, groupKey:"personal" }));
- const joint = eligibleAccounts
+ const joint = visibleAccounts
  .filter((a) => a.isJoint)
  .sort((a, b) => a.name.localeCompare(b.name))
  .map((a) => ({ id: a.id, label: a.name, groupKey:"joint" }));
  return [...personal, ...joint];
- }, [eligibleAccounts]);
+ }, [visibleAccounts]);
 
  const accountGroups = useMemo<MultiSelectGroup[]>(() =>
  [
@@ -1260,7 +1262,7 @@ export function IncomePage() {
  value={income.accountId}
  label={income.account.name}
  color={income.account.color}
- items={eligibleAccounts}
+ items={selectableAccounts(eligibleAccounts, [income.accountId])}
  onSave={(v) => handleInlineUpdate(income.id,"accountId", v)}
  />
  </div>
@@ -1376,7 +1378,7 @@ export function IncomePage() {
  value={income.accountId}
  label={income.account.name}
  color={income.account.color}
- items={eligibleAccounts}
+ items={selectableAccounts(eligibleAccounts, [income.accountId])}
  onSave={(v) => handleInlineUpdate(income.id,"accountId", v)}
  />
  </div>
@@ -1446,7 +1448,7 @@ export function IncomePage() {
  open={importModalOpen}
  onClose={() => setImportModalOpen(false)}
  onComplete={() => { setImportModalOpen(false); refetchAll(); }}
- accounts={eligibleAccounts}
+ accounts={visibleAccounts}
  categories={categories}
  />
 
@@ -1658,6 +1660,7 @@ function IncomeModal({ open, onClose, onSave, onDelete, income, accounts, catego
  name="accountId"
  required
  defaultValue={deposit.accountId}
+ originalId={income?.accountId}
  items={accounts}
  placeholder="Select account"
  triggerRef={accountTriggerRef}
@@ -1682,6 +1685,7 @@ function IncomeModal({ open, onClose, onSave, onDelete, income, accounts, catego
  <ItemTypeahead
  name="depositAccountId"
  defaultValue={deposit.depositAccountId}
+ originalId={income ? landingAccount(income).id : undefined}
  items={accounts}
  placeholder="Same as account"
  onChange={deposit.setDepositAccountId}

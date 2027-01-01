@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown } from "lucide-react";
+import { selectableAccounts } from "@/lib/selectableAccounts";
 
 export function getScrollParentBottom(el: Element): number {
   let parent = el.parentElement;
@@ -15,10 +16,12 @@ export function getScrollParentBottom(el: Element): number {
 }
 
 export function ItemTypeahead({
-  name, defaultValue, items, placeholder, triggerRef: externalTriggerRef, onTabFromSearch, required, error, onSelect, onChange,
+  name, defaultValue, originalId, items, placeholder, triggerRef: externalTriggerRef, onTabFromSearch, required, error, onSelect, onChange,
 }: {
   name: string;
   defaultValue?: string;
+  /** The saved record's item: stays listed even if hidden, so it can be re-picked. */
+  originalId?: string | null;
   items: { id: string; name: string; isHidden?: boolean }[];
   placeholder?: string;
   required?: boolean;
@@ -49,14 +52,14 @@ export function ItemTypeahead({
   );
 
   const filtered = useMemo(() => {
-    const visible = sorted.filter((item) => !item.isHidden);
+    const visible = selectableAccounts(sorted, [value, originalId]);
     if (!search.trim()) return visible;
     const terms = search.toLowerCase().split(/\s+/);
     return visible.filter((item) => {
       const words = item.name.toLowerCase().split(/\s+/);
       return terms.every((t) => words.some((w) => w.startsWith(t)));
     });
-  }, [search, sorted]);
+  }, [search, sorted, value, originalId]);
 
   useEffect(() => { setFocusIdx(0); }, [filtered]);
 

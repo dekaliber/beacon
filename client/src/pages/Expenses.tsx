@@ -15,6 +15,7 @@ import { DatePicker } from"@/components/DatePicker";
 import { EmptyState } from"@/components/EmptyState";
 import { BeaconLoader } from"@/components/BeaconLoader";
 import { ItemTypeahead } from"@/components/ItemTypeahead";
+import { selectableAccounts } from"@/lib/selectableAccounts";
 import { CategoryTypeahead } from"@/components/CategoryTypeahead";
 import { ToastContainer, useToast } from"@/components/Toast";
 import { MultiSelectDropdown } from"@/components/MultiSelectDropdown";
@@ -861,14 +862,14 @@ function EditableAccountCell({
  );
 
  const filtered = useMemo(() => {
- const visible = sortedAccounts.filter((a) => !a.isHidden);
+ const visible = selectableAccounts(sortedAccounts, [value]);
  if (!search.trim()) return visible;
  const terms = search.toLowerCase().split(/\s+/);
  return visible.filter((a) => {
  const words = a.name.toLowerCase().split(/\s+/);
  return terms.every((t) => words.some((w) => w.startsWith(t)));
  });
- }, [search, sortedAccounts]);
+ }, [search, sortedAccounts, value]);
 
  useEffect(() => { setFocusIdx(0); }, [filtered]);
 
@@ -3189,6 +3190,7 @@ function ExpenseModal({ open, onClose, onSave, onDelete, onRecurringDelete, expe
  name="accountId"
  required
  defaultValue={isOffsetMode ?"" : selectedAccountId}
+ originalId={expense?.accountId}
  items={accounts}
  placeholder="Select account"
  triggerRef={accountTriggerRef}

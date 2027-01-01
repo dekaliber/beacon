@@ -1591,6 +1591,7 @@ export function Recurring() {
  <ItemTypeahead
  name="accountId"
  defaultValue={editForm.accountId}
+ originalId={editTarget?.accountId}
  items={(accounts ?? []).map((a) => ({ id: a.id, name: a.name, isHidden: a.isHidden }))}
  placeholder="Select account"
  onChange={(id) => setEditForm((f) => ({ ...f, accountId: id }))}

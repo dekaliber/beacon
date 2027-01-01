@@ -4,6 +4,7 @@ import { PageHeadingMenu } from "@/components/PageHeadingMenu";
 import { BeaconLoader } from "@/components/BeaconLoader";
 import { useApi } from "@/hooks/useApi";
 import { getExpenses, getAccounts, getFlatCategories, createExpense, updateExpense, deleteExpense, getExpenseVendors, getTags, createTag, createRecurrenceRule, getVendorCategory, getVendorAccount } from "@/api";
+import { selectableAccounts } from "@/lib/selectableAccounts";
 import { formatCurrency, formatDate, localToday, cn, parseAmount } from "@/lib/utils";
 import type { Account, Category, Expense, Tag } from "@/types";
 import { SectionLabel } from "@/components/Typography";
@@ -377,6 +378,7 @@ function MobileExpenseModal({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [autofillCategoryId, setAutofillCategoryId] = useState<string | undefined>(undefined);
   const [selectedAccountId, setSelectedAccountId] = useState<string>(expense?.accountId ?? "");
+  const accountOptions = selectableAccounts(accounts, [selectedAccountId, expense?.accountId]);
   const [error, setError] = useState<string | null>(null);
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>(() => expense?.tags.map((t) => t.tagId) ?? []);
   const [isReimbursementExpected, setIsReimbursementExpected] = useState(expense?.isReimbursementExpected ?? false);
@@ -573,7 +575,7 @@ function MobileExpenseModal({
                 className="appearance-none w-full rounded-md border border-border py-2.5 pl-3 pr-8 text-sm text-foreground focus:border-primary focus:outline-none"
               >
                 <option value="" disabled>Select account…</option>
-                {accounts.map((a) => (
+                {accountOptions.map((a) => (
                   <option key={a.id} value={a.id}>{a.name}</option>
                 ))}
               </select>
@@ -1073,8 +1075,9 @@ function MobileFilterSheet({
     };
   }, [open]);
 
-  const personalAccounts = accounts.filter((a) => !a.isJoint);
-  const jointAccounts = accounts.filter((a) => a.isJoint);
+  const visibleAccounts = selectableAccounts(accounts, staged.accountIds);
+  const personalAccounts = visibleAccounts.filter((a) => !a.isJoint);
+  const jointAccounts = visibleAccounts.filter((a) => a.isJoint);
 
   const flatCatOptions = useMemo(() => {
     const parents = categories.filter((c) => !c.parentId);
@@ -1172,7 +1175,7 @@ function MobileFilterSheet({
               <span className="flex-1 text-sm font-medium">Account{staged.accountIds.length > 0 && <span className="ml-1.5 font-normal text-muted-foreground">({staged.accountIds.length} selected)</span>}</span>
               {accountOpen && (
                 <div className="mr-3 flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                  <button type="button" onClick={() => setStaged((s) => ({ ...s, accountIds: accounts.map((a) => a.id) }))} className="text-xs text-primary">All</button>
+                  <button type="button" onClick={() => setStaged((s) => ({ ...s, accountIds: visibleAccounts.map((a) => a.id) }))} className="text-xs text-primary">All</button>
                   <span className="tp-caption/40">·</span>
                   <button type="button" onClick={() => setStaged((s) => ({ ...s, accountIds: [] }))} className="tp-caption">None</button>
                 </div>
@@ -1564,7 +1567,10 @@ export function MobileExpenses() {
   const { data: tags, refetch: refetchTags } = useApi(() => getTags(), [], "tags");
 
   const eligibleAccounts = useMemo(
-    () => (accounts ?? []).filter((a) => EXPENSE_ACCOUNT_TYPES.includes(a.type)),
+    () =>
+      (accounts ?? [])
+        .filter((a) => EXPENSE_ACCOUNT_TYPES.includes(a.type))
+        .sort((a, b) => a.name.localeCompare(b.name)),
     [accounts]
   );
 

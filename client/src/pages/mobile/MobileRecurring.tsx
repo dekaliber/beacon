@@ -16,6 +16,7 @@ import {
   getTransferRules, createTransfer, updateTransferRule, archiveTransferRule,
   type LinkedExpense,
 } from "@/api";
+import { selectableAccounts } from "@/lib/selectableAccounts";
 import { formatCurrency, formatDate, toDateInputValue, cn, parseAmount } from "@/lib/utils";
 import type {
   RecurrenceRule, Account, Category, TransferRule,
@@ -537,6 +538,8 @@ function EditRuleModal({
   }, [rule]);
 
   const set = (patch: Partial<EditForm>) => setForm((f) => ({ ...f, ...patch }));
+  const accountOptions = selectableAccounts(accounts, [form.accountId, rule?.accountId])
+    .sort((a, b) => a.name.localeCompare(b.name));
   const todayStr = new Date().toLocaleDateString("en-CA");
   const endDateIsRetroactive = !!form.endDate && form.endDate < todayStr;
 
@@ -600,11 +603,7 @@ function EditRuleModal({
             <label className="mb-1.5 block text-sm font-medium">Account</label>
             <div className="relative">
               <select value={form.accountId} onChange={(e) => set({ accountId: e.target.value })} className="w-full appearance-none rounded-md border border-border py-2.5 pl-2 pr-6 text-sm text-foreground">
-                {(() => {
-                  const current = accounts.find((a) => a.id === form.accountId);
-                  return current?.isHidden ? <option key={current.id} value={current.id} disabled>{current.name}</option> : null;
-                })()}
-                {accounts.filter((a) => !a.isHidden).map((a) => (
+                {accountOptions.map((a) => (
                   <option key={a.id} value={a.id}>{a.name}</option>
                 ))}
               </select>

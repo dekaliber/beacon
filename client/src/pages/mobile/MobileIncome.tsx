@@ -3,6 +3,7 @@ import { Plus, X, ChevronDown, ChevronRight, Check, ArrowUp, ArrowRight, Trash2,
 import { BeaconLoader } from "@/components/BeaconLoader";
 import { useApi } from "@/hooks/useApi";
 import { getIncome, getAccounts, getFlatCategories, createIncome, updateIncome, deleteIncome } from "@/api";
+import { selectableAccounts } from "@/lib/selectableAccounts";
 import { formatCurrency, formatDate, localToday, cn, parseAmount } from "@/lib/utils";
 import type { Account, Category, Income } from "@/types";
 import { SectionLabel } from "@/components/Typography";
@@ -161,6 +162,9 @@ function MobileIncomeModal({
   const { taxClassification, setTaxClassification, applyCategory } = useIncomeTaxStatus(open, income, categories);
   const [showMore, setShowMore] = useState(!!income?.notes);
   const deposit = useIncomeDepositFields(open, income, accounts);
+  const accountOptions = selectableAccounts(accounts, [
+    deposit.accountId, deposit.depositAccountId, income?.accountId, income?.depositAccountId,
+  ]);
   const isEditing = income != null;
   const isActivityLinked = income?.activityId != null;
   const taxLocked = income != null && isTaxManaged(income);
@@ -317,7 +321,7 @@ function MobileIncomeModal({
                 className="appearance-none w-full rounded-md border border-border py-2.5 pl-2 pr-6 text-sm text-foreground"
               >
                 <option value="" disabled>Select account…</option>
-                {accounts.map((a) => (
+                {accountOptions.map((a) => (
                   <option key={a.id} value={a.id}>{a.name}</option>
                 ))}
               </select>
@@ -336,7 +340,7 @@ function MobileIncomeModal({
                   className="appearance-none w-full rounded-md border border-border py-2.5 pl-2 pr-6 text-sm text-foreground"
                 >
                   <option value="">Same as account</option>
-                  {accounts.map((a) => (
+                  {accountOptions.map((a) => (
                     <option key={a.id} value={a.id}>{a.name}</option>
                   ))}
                 </select>
@@ -622,8 +626,9 @@ function MobileIncomeFilterSheet({
     };
   }, [open]);
 
-  const personalAccounts = accounts.filter((a) => !a.isJoint);
-  const jointAccounts = accounts.filter((a) => a.isJoint);
+  const visibleAccounts = selectableAccounts(accounts, staged.accountIds);
+  const personalAccounts = visibleAccounts.filter((a) => !a.isJoint);
+  const jointAccounts = visibleAccounts.filter((a) => a.isJoint);
 
   const flatCatOptions = useMemo(() => {
     const parents = categories.filter((c) => !c.parentId);
@@ -713,7 +718,7 @@ function MobileIncomeFilterSheet({
               <span className="flex-1 text-sm font-medium">Account{staged.accountIds.length > 0 && <span className="ml-1.5 font-normal text-muted-foreground">({staged.accountIds.length} selected)</span>}</span>
               {accountOpen && (
                 <div className="mr-3 flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
-                  <button type="button" onClick={() => setStaged((s) => ({ ...s, accountIds: accounts.map((a) => a.id) }))} className="text-xs text-primary">All</button>
+                  <button type="button" onClick={() => setStaged((s) => ({ ...s, accountIds: visibleAccounts.map((a) => a.id) }))} className="text-xs text-primary">All</button>
                   <span className="tp-caption/40">·</span>
                   <button type="button" onClick={() => setStaged((s) => ({ ...s, accountIds: [] }))} className="tp-caption">None</button>
                 </div>
@@ -1062,7 +1067,10 @@ export function MobileIncome() {
   const { data: incomeCategories } = useApi(() => getFlatCategories("INCOME"), [], "categories-INCOME");
 
   const eligibleAccounts = useMemo(
-    () => (accounts ?? []).filter((a) => INCOME_ACCOUNT_TYPES.includes(a.type)),
+    () =>
+      (accounts ?? [])
+        .filter((a) => INCOME_ACCOUNT_TYPES.includes(a.type))
+        .sort((a, b) => a.name.localeCompare(b.name)),
     [accounts]
   );
 
