@@ -6,6 +6,7 @@ import { Modal } from"@/components/Modal";
 import { useApi } from"@/hooks/useApi";
 import { getInvestmentAccounts, getAllocationSummary, getWithdrawalSummary, getInvestmentSettings } from"@/api";
 import { formatCurrency, parseAmount } from"@/lib/utils";
+import { targetNote } from"@/lib/withdrawalTarget";
 import { formatNextUpdateTime, getNextUpdateTime } from"@/lib/priceUtils";
 import { useCursorTooltip } from"@/hooks/useCursorTooltip";
 import { useNotifications } from"@/context/NotificationContext";
@@ -15,6 +16,7 @@ import type { InvestmentAccountSummary, AllocationSummary, AllocationItem, Withd
 import { BeaconLoader } from"@/components/BeaconLoader";
 import { PortfolioPerformanceCard } from"@/components/PortfolioPerformanceCard";
 import { RecentPurchasesCard } from"@/components/RecentPurchasesCard";
+import { MonthlyWithdrawalsChart } from"@/components/MonthlyWithdrawalsChart";
 import { SectionLabel, StatValue, DisplayStat, FieldLabel } from"@/components/Typography";
 
 // ── Allocation card ──────────────────────────────────────────────────────────
@@ -916,17 +918,8 @@ function WithdrawalRateCard({
  portfolioValue: number;
 }) {
  const navigate = useNavigate();
- const [barTooltip, setBarTooltip] = useState<{
- month: string;
- total: number;
- rate: number | null;
- x: number;
- y: number;
- } | null>(null);
- const barTip = useCursorTooltip(barTooltip);
-
  const effectiveDenominator = settings?.withdrawalRateDenominator ?? portfolioValue;
- const targetRate = settings?.withdrawalRateTarget ?? null;
+ const targetRate = summary?.target?.rate ?? null;
 
  const ytdTotal = summary?.ytdTotal ?? 0;
  const ytdMonths = summary?.ytdMonths ?? 1;
@@ -934,29 +927,6 @@ function WithdrawalRateCard({
 
  const hasRate = ytdRate !== null && effectiveDenominator > 0;
  const rateStr = hasRate ?`${(ytdRate! * 100).toFixed(2)}%` :"—";
-
- // Build all 12 months for the current year; months without data default to 0.
- const currentYear = new Date().getFullYear();
- const currentMonth = new Date().getMonth() + 1; // 1-indexed
- const monthMap = Object.fromEntries(
- (summary?.monthlySummaries ?? []).map((m) => [m.month, m.total])
- );
- const allMonths = Array.from({ length: 12 }, (_, i) => {
- const key =`${currentYear}-${String(i + 1).padStart(2,"0")}`;
- return {
- month: key,
- total: monthMap[key] ?? 0,
- isFuture: i + 1 > currentMonth,
- };
- });
-
- const maxMonthTotal = Math.max(...allMonths.map((m) => m.total), 1);
- // Scale the y-axis so the tallest bar reaches ~80% of the chart height, leaving headroom at the top
- const chartMax = maxMonthTotal * 1.25;
-
- // Target monthly withdrawal dollar amount (used to draw the reference line on the chart)
- const targetMonthlyAmount = targetRate != null ? (targetRate * effectiveDenominator) / 12 : null;
- const targetLinePct = targetMonthlyAmount != null ? Math.min(targetMonthlyAmount / chartMax, 1) : null;
 
  return (
  <Card className="p-6">
@@ -995,6 +965,11 @@ function WithdrawalRateCard({
  ?`vs. ${formatCurrency(settings.withdrawalRateDenominator)} (fixed)`
  :`vs. ${formatCurrency(portfolioValue)} portfolio`}
  </p>
+ {targetNote(summary) && (
+ <p className="tp-fineprint">
+ {targetRate !== null && `target ${(targetRate * 100).toFixed(2)}%: `}{targetNote(summary)}
+ </p>
+ )}
  <button
  onClick={() => navigate("/investments/withdrawals")}
  className="flex items-center gap-1 text-xs text-primary hover:underline underline-offset-2"
@@ -1010,97 +985,14 @@ function WithdrawalRateCard({
 
  {/* Right: bar chart */}
  <div className="flex flex-col md:pl-5">
- <SectionLabel className="mb-3">
- Monthly Withdrawals
- </SectionLabel>
-
- {/* Bars */}
- <div className="relative flex items-end gap-0" style={{ height:"125px" }}>
- {/* Target withdrawal rate line */}
- {targetLinePct != null && (
- <div
- className="absolute inset-x-0 border-t border-dashed border-down opacity-50 pointer-events-none z-10"
- style={{ bottom:`${13 + targetLinePct * 104}px` }}
- />
- )}
- {allMonths.map((m) => {
- const heightPct = m.total > 0 ? (m.total / chartMax) * 100 : 0;
- const monthLabel = new Date(`${m.month}-01T12:00:00`).toLocaleDateString("en-US", {
- month:"short",
- });
- const monthRate = annualizedRate(m.total, 1, effectiveDenominator);
-
- return (
- <div
- key={m.month}
- className="flex-1 flex flex-col items-center"
- style={{ gap:"5px" }}
- >
- {/* Bar area */}
- <div className="w-full flex items-end justify-center" style={{ height:"104px" }}>
- <div
- className={`w-[55%] rounded-t-sm transition-colors cursor-default ${
- m.isFuture
- ?"bg-secondary"
- :"bg-primary/50 hover:bg-primary/80"
- }`}
- style={{ height: heightPct > 0 ?`${heightPct}%` : m.isFuture ?"3px" :"2px" }}
- onMouseEnter={(e) =>
- setBarTooltip({
- month: monthLabel,
- total: m.total,
- rate: m.isFuture ? null : monthRate,
- x: e.clientX,
- y: e.clientY,
- })
- }
- onMouseMove={(e) =>
- setBarTooltip((t) =>
- t ? { ...t, x: e.clientX, y: e.clientY } : null
- )
- }
- onMouseLeave={() => setBarTooltip(null)}
+ <MonthlyWithdrawalsChart
+ summary={summary}
+ year={new Date().getFullYear()}
+ denominator={effectiveDenominator}
+ targetRate={targetRate}
  />
  </div>
- {/* Month label */}
- <span
- className={`text-10 leading-none text-center w-full ${
- m.isFuture ?"text-muted-foreground/40" :"text-muted-foreground"
- }`}
- >
- {monthLabel}
- </span>
  </div>
- );
- })}
- </div>
- </div>
- </div>
-
- {/* Hover tooltip (portal-style, fixed position) */}
- {barTooltip && (
- <div
- ref={barTip.ref}
- className="fixed z-50 pointer-events-none bg-white border border-border rounded-lg shadow-lg px-3 py-2 text-xs min-w-[150px]"
- style={barTip.style}
- >
- <p className="font-semibold mb-1.5">{barTooltip.month}</p>
- <div className="space-y-1">
- <div className="flex justify-between gap-4">
- <span className="text-muted-foreground">Withdrawn</span>
- <span className="font-medium">{formatCurrency(barTooltip.total)}</span>
- </div>
- {barTooltip.rate !== null && (
- <div className="flex justify-between gap-4">
- <span className="text-muted-foreground">Ann. rate</span>
- <span className="font-medium">
- {`${(barTooltip.rate * 100).toFixed(2)}%`}
- </span>
- </div>
- )}
- </div>
- </div>
- )}
  </Card>
  );
 }

@@ -11,6 +11,8 @@ import {
   getWithdrawalSummary, getInvestmentSettings,
 } from "@/api";
 import { formatCurrency, cn } from "@/lib/utils";
+import { targetNote } from "@/lib/withdrawalTarget";
+import { WithdrawalTargetLine, withdrawalChartMax } from "@/components/WithdrawalTargetLine";
 import { formatNextUpdateTime, getNextUpdateTime } from "@/lib/priceUtils";
 import { useNotifications } from "@/context/NotificationContext";
 import { useDemo } from "@/context/DemoContext";
@@ -204,7 +206,7 @@ function WithdrawalSheet({
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
 
   const effectiveDenominator = settings?.withdrawalRateDenominator ?? portfolioValue;
-  const targetRate = settings?.withdrawalRateTarget ?? null;
+  const targetRate = summary?.target?.rate ?? null;
 
   const currentYear = new Date().getFullYear();
   const currentMonth = new Date().getMonth() + 1;
@@ -221,10 +223,9 @@ function WithdrawalSheet({
     };
   });
 
-  const maxMonthTotal = Math.max(...allMonths.map((m) => m.total), 1);
-  const chartMax = maxMonthTotal * 1.25;
-  const targetMonthlyAmount = targetRate != null ? (targetRate * effectiveDenominator) / 12 : null;
-  const targetLinePct = targetMonthlyAmount != null ? Math.min(targetMonthlyAmount / chartMax, 1) : null;
+  const targetMonthlyAmount =
+    targetRate != null && effectiveDenominator > 0 ? (targetRate * effectiveDenominator) / 12 : null;
+  const chartMax = withdrawalChartMax(allMonths.map((m) => m.total), targetMonthlyAmount);
 
   const selectedData = selectedMonth ? allMonths.find((m) => m.month === selectedMonth) ?? null : null;
   const selectedRate = selectedData ? annualizedRate(selectedData.total, 1, effectiveDenominator) : null;
@@ -255,11 +256,11 @@ function WithdrawalSheet({
         <div className="p-4">
           {/* Bar chart */}
           <div className="relative flex items-end gap-0" style={{ height: "130px" }}>
-            {targetLinePct != null && (
-              <div
-                className="absolute inset-x-0 border-t border-dashed border-down opacity-50 pointer-events-none z-10"
-                style={{ bottom: `${13 + targetLinePct * 104}px` }}
-              />
+            {/* Covers just the 104px bar area, above the 10px month label + 5px gap */}
+            {targetMonthlyAmount != null && (
+              <div className="absolute inset-x-0 bottom-[15px] h-[104px] pointer-events-none z-10">
+                <WithdrawalTargetLine amount={targetMonthlyAmount} chartMax={chartMax} />
+              </div>
             )}
             {allMonths.map((m) => {
               const heightPct = m.total > 0 ? (m.total / chartMax) * 100 : 0;
@@ -777,7 +778,7 @@ export function MobileInvestments() {
   const hasTaxData = taxableValue > 0 || traditionalValue > 0 || rothValue > 0 || hsaValue > 0 || plan529Value > 0;
 
   const effectiveDenominator = investmentSettings?.withdrawalRateDenominator ?? totalPortfolioValue;
-  const targetRate = investmentSettings?.withdrawalRateTarget ?? null;
+  const targetRate = withdrawalSummary?.target?.rate ?? null;
   const ytdTotal = withdrawalSummary?.ytdTotal ?? 0;
   const ytdMonths = withdrawalSummary?.ytdMonths ?? 1;
   const ytdRate = annualizedRate(ytdTotal, ytdMonths, effectiveDenominator);
@@ -936,6 +937,12 @@ export function MobileInvestments() {
                 {investmentSettings?.withdrawalRateDenominator
                   ? `vs. ${formatCurrency(investmentSettings.withdrawalRateDenominator)} (fixed)`
                   : `vs. ${formatCurrency(totalPortfolioValue)} portfolio`}
+                {targetNote(withdrawalSummary) && (
+                  <span className="block mt-0.5">
+                    {targetRate !== null && `target ${(targetRate * 100).toFixed(2)}%: `}
+                    {targetNote(withdrawalSummary)}
+                  </span>
+                )}
               </p>
 
               <button

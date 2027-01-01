@@ -3,6 +3,8 @@ import { z } from "zod";
 import { prisma } from "../db/client.js";
 import { getUserId } from "../middleware/auth.js";
 import { dayOf, recordCashBalance } from "../lib/cashHistory.js";
+import { withdrawalTarget } from "../lib/withdrawalTarget.js";
+import { monthlyCpi } from "../services/cpi.js";
 
 export const withdrawalRoutes = Router();
 
@@ -71,6 +73,7 @@ async function getOrCreateInvestmentSettings(userId: string) {
 const investmentSettingsSchema = z.object({
   withdrawalRateDenominator: z.number().positive().nullable(),
   withdrawalRateTarget: z.number().min(0).max(1).nullable(),
+  withdrawalStartYear: z.number().int().min(1950).max(2100).nullable(),
 });
 
 // GET /api/withdrawals/settings
@@ -84,6 +87,7 @@ withdrawalRoutes.get("/settings", async (req, res) => {
     withdrawalRateTarget: settings.withdrawalRateTarget
       ? parseFloat(settings.withdrawalRateTarget.toString())
       : null,
+    withdrawalStartYear: settings.withdrawalStartYear,
   });
 });
 
@@ -103,6 +107,9 @@ withdrawalRoutes.patch("/settings", async (req, res) => {
       ...(parsed.data.withdrawalRateTarget !== undefined && {
         withdrawalRateTarget: parsed.data.withdrawalRateTarget,
       }),
+      ...(parsed.data.withdrawalStartYear !== undefined && {
+        withdrawalStartYear: parsed.data.withdrawalStartYear,
+      }),
     },
   });
   res.json({
@@ -112,6 +119,7 @@ withdrawalRoutes.patch("/settings", async (req, res) => {
     withdrawalRateTarget: updated.withdrawalRateTarget
       ? parseFloat(updated.withdrawalRateTarget.toString())
       : null,
+    withdrawalStartYear: updated.withdrawalStartYear,
   });
 });
 
@@ -322,7 +330,18 @@ withdrawalRoutes.get("/summary", async (req, res) => {
   const ytdWithdrawals = sumYtd([...incomeRows, ...outTransferRows]);
   const ytdDeposits = sumYtd(inTransferRows);
 
-  res.json({ year, ytdTotal, ytdWithdrawals, ytdDeposits, ytdMonths, monthlySummaries });
+  const settings = await getOrCreateInvestmentSettings(userId);
+  const target = await withdrawalTarget(
+    {
+      denominator: settings.withdrawalRateDenominator ? Number(settings.withdrawalRateDenominator) : null,
+      rate: settings.withdrawalRateTarget ? Number(settings.withdrawalRateTarget) : null,
+      startYear: settings.withdrawalStartYear,
+    },
+    year,
+    monthlyCpi,
+  );
+
+  res.json({ year, ytdTotal, ytdWithdrawals, ytdDeposits, ytdMonths, monthlySummaries, target });
 });
 
 // ── GET /api/withdrawals ─────────────────────────────────────────────────────

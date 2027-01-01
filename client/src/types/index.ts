@@ -892,11 +892,25 @@ export interface WithdrawalSummary {
   ytdDeposits: number;
   ytdMonths: number;
   monthlySummaries: WithdrawalMonthlySummary[];
+  /** Null when no target rate is configured. */
+  target: WithdrawalTarget | null;
+}
+
+export interface WithdrawalTarget {
+  /** Target rate for the summary's year, inflation included; null when there's none to compare against. */
+  rate: number | null;
+  /** Last year's target and the inflation (a fraction) applied to it; null when the rate isn't adjusted. */
+  previous: { rate: number; inflation: number } | null;
+  startYear: number | null;
+  /** provisional: last November's CPI isn't published, so an earlier month stands in. */
+  status: "fixed" | "adjusted" | "provisional" | "before_start" | "unavailable";
 }
 
 export interface InvestmentSettings {
   withdrawalRateDenominator: number | null;
   withdrawalRateTarget: number | null;
+  /** First year of withdrawals; later targets rise with CPI. Only applies with a fixed denominator. */
+  withdrawalStartYear: number | null;
 }
 
 export interface TaxAssumptions {

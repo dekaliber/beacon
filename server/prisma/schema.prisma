@@ -406,6 +406,9 @@ model InvestmentSettings {
   // Target annual withdrawal rate stored as a ratio (e.g. 0.0400 = 4.00%).
   // Null = no target configured.
   withdrawalRateTarget      Decimal? @db.Decimal(5, 4)
+  // First year of withdrawals. Later years' targets rise with CPI from here.
+  // Only applies with a fixed denominator. Null = no inflation adjustment.
+  withdrawalStartYear       Int?
   createdAt                 DateTime @default(now())
   updatedAt                 DateTime @updatedAt
 

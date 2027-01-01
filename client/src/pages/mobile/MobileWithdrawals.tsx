@@ -28,6 +28,7 @@ import {
   getDataRange,
 } from "@/api";
 import { formatCurrency, formatDate, parseAmount } from "@/lib/utils";
+import { startYearOptions, targetNote } from "@/lib/withdrawalTarget";
 import { useDemo } from "@/context/DemoContext";
 import { cn } from "@/lib/utils";
 import type { WithdrawalEvent, WithdrawalType, InvestmentSettings } from "@/types";
@@ -115,6 +116,7 @@ function SettingsSheet({
 }) {
   const [useOverride, setUseOverride] = useState(false);
   const [denominator, setDenominator] = useState("");
+  const [startYear, setStartYear] = useState("");
   const [targetPct, setTargetPct] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -125,6 +127,7 @@ function SettingsSheet({
       const d = settings?.withdrawalRateDenominator;
       setUseOverride(d != null);
       setDenominator(d != null ? String(d) : "");
+      setStartYear(settings?.withdrawalStartYear != null ? String(settings.withdrawalStartYear) : "");
       const t = settings?.withdrawalRateTarget;
       setTargetPct(t != null ? String((t * 100).toFixed(2)) : "");
     }
@@ -136,7 +139,11 @@ function SettingsSheet({
       ? (parseAmount(denominator) > 0 ? parseAmount(denominator) : null)
       : null;
     const targetVal = targetPct !== "" ? (parseFloat(targetPct) / 100 || null) : null;
-    await onSave({ withdrawalRateDenominator: denominatorVal, withdrawalRateTarget: targetVal });
+    await onSave({
+      withdrawalRateDenominator: denominatorVal,
+      withdrawalRateTarget: targetVal,
+      withdrawalStartYear: denominatorVal != null && startYear !== "" ? Number(startYear) : null,
+    });
     setSaving(false);
     onClose();
   };
@@ -184,17 +191,39 @@ function SettingsSheet({
               <span className="text-sm">Use a fixed value</span>
             </label>
             {useOverride && (
-              <div className="ml-6 relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">$</span>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={denominator}
-                  onChange={(e) => setDenominator(e.target.value)}
-                  autoFocus
-                  className="w-full rounded-md border border-border pl-7 pr-3 py-2 text-sm focus:border-primary focus:outline-none"
-                  placeholder="e.g. 2500000"
-                />
+              <div className="ml-6 space-y-3">
+                <div className="relative">
+                  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm text-muted-foreground">$</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={denominator}
+                    onChange={(e) => setDenominator(e.target.value)}
+                    autoFocus
+                    className="w-full rounded-md border border-border pl-7 pr-3 py-2 text-sm focus:border-primary focus:outline-none"
+                    placeholder="e.g. 2500000"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="withdrawal-start-year" className="block text-xs font-medium mb-1">Start Year</label>
+                  <div className="relative w-48">
+                    <select
+                      id="withdrawal-start-year"
+                      value={startYear}
+                      onChange={(e) => setStartYear(e.target.value)}
+                      className="w-full appearance-none rounded-md border border-border py-2 pl-2 pr-6 text-sm text-foreground"
+                    >
+                      <option value="">None (no adjustment)</option>
+                      {startYearOptions(settings?.withdrawalStartYear).map((y) => (
+                        <option key={y} value={y}>{y}</option>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                  </div>
+                  <p className="tp-caption mt-1">
+                    First year of withdrawals. The target then rises each year with inflation (CPI, November to November).
+                  </p>
+                </div>
               </div>
             )}
           </div>
@@ -730,7 +759,7 @@ export function MobileWithdrawals() {
   const ytdMonths = summary?.ytdMonths ?? 1;
   const effectiveDenominator = settings?.withdrawalRateDenominator ?? currentPortfolioValue;
   const ytdRate = annualizedRate(ytdTotal, ytdMonths, effectiveDenominator);
-  const targetRate = settings?.withdrawalRateTarget ?? null;
+  const targetRate = summary?.target?.rate ?? null;
 
   const selectedMonthEvents = useMemo(
     () => (selectedMonth ? (monthGroups.find(([m]) => m === selectedMonth)?.[1] ?? []) : []),
@@ -740,7 +769,8 @@ export function MobileWithdrawals() {
   const handleSettingsSave = useCallback(async (patch: Partial<InvestmentSettings>) => {
     await updateInvestmentSettings(patch);
     refetchSettings();
-  }, [refetchSettings]);
+    refetchSummary(); // carries the year's target
+  }, [refetchSettings, refetchSummary]);
 
   const handleEdit = useCallback((event: WithdrawalEvent) => {
     setEditingEvent(event);
@@ -829,6 +859,10 @@ export function MobileWithdrawals() {
               ? `▼ ${((targetRate - ytdRate) * 100).toFixed(2)}% under target (${(targetRate * 100).toFixed(2)}%)`
               : `▲ ${((ytdRate - targetRate) * 100).toFixed(2)}% over target (${(targetRate * 100).toFixed(2)}%)`}
           </div>
+        )}
+
+        {targetNote(summary) && (
+          <p className="tp-caption">{targetNote(summary)}</p>
         )}
 
         {effectiveDenominator === 0 && investmentAccountsData !== undefined && (

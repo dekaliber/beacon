@@ -32,9 +32,11 @@ import {
  getDataRange,
 } from"@/api";
 import { formatCurrency, formatDate, parseAmount } from"@/lib/utils";
+import { startYearOptions, targetNote } from"@/lib/withdrawalTarget";
 import { useDemo } from"@/context/DemoContext";
 import type { WithdrawalEvent, WithdrawalType, InvestmentSettings } from"@/types";
 import { BeaconLoader } from"@/components/BeaconLoader";
+import { MonthlyWithdrawalsChart } from"@/components/MonthlyWithdrawalsChart";
 import { SectionLabel, StatValue, DisplayStat } from"@/components/Typography";
 
 const CURRENT_YEAR = new Date().getFullYear();
@@ -91,6 +93,7 @@ function WithdrawalSettingsModal({
 }) {
  const [useOverride, setUseOverride] = useState(false);
  const [denominator, setDenominator] = useState("");
+ const [startYear, setStartYear] = useState("");
  const [targetPct, setTargetPct] = useState("");
  const [saving, setSaving] = useState(false);
 
@@ -99,6 +102,7 @@ function WithdrawalSettingsModal({
  const d = settings?.withdrawalRateDenominator;
  setUseOverride(d != null);
  setDenominator(d != null ? String(d) :"");
+ setStartYear(settings?.withdrawalStartYear != null ? String(settings.withdrawalStartYear) :"");
  const t = settings?.withdrawalRateTarget;
  setTargetPct(t != null ? String((t * 100).toFixed(2)) :"");
  }
@@ -115,6 +119,7 @@ function WithdrawalSettingsModal({
  await onSave({
  withdrawalRateDenominator: denominatorVal,
  withdrawalRateTarget: targetVal,
+ withdrawalStartYear: denominatorVal != null && startYear !=="" ? Number(startYear) : null,
  });
  setSaving(false);
  onClose();
@@ -151,7 +156,8 @@ function WithdrawalSettingsModal({
  <span>Use a fixed value</span>
  </label>
  {useOverride && (
- <div className="ml-6 relative">
+ <div className="ml-6 space-y-3">
+ <div className="relative">
  <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground">$</span>
  <input
  type="text"
@@ -162,6 +168,28 @@ function WithdrawalSettingsModal({
  className="w-full rounded-md border border-border pl-7 pr-3 py-2 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
  placeholder="e.g. 2500000"
  />
+ </div>
+ <div>
+ <label htmlFor="withdrawal-start-year" className="block text-xs font-medium mb-1">Start Year</label>
+ <div className="relative w-48">
+ <select
+ id="withdrawal-start-year"
+ value={startYear}
+ onChange={(e) => setStartYear(e.target.value)}
+ className="w-full appearance-none rounded-md border border-border py-2 pl-2 pr-6 text-foreground"
+ >
+ <option value="">None (no adjustment)</option>
+ {startYearOptions(settings?.withdrawalStartYear).map((y) => (
+ <option key={y} value={y}>{y}</option>
+ ))}
+ </select>
+ <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+ </div>
+ <p className="tp-caption mt-1">
+ Your first year of withdrawals. The target applies to this value in that year, then
+ rises each year with inflation (CPI, November to November).
+ </p>
+ </div>
  </div>
  )}
  </div>
@@ -733,6 +761,7 @@ export function WithdrawalsPage() {
  const handleSettingsSave = async (patch: Partial<InvestmentSettings>) => {
  await updateInvestmentSettings(patch);
  refetchSettings();
+ refetchSummary(); // carries the year's target
  };
 
  const handleEdit = useCallback((event: WithdrawalEvent) => {
@@ -778,7 +807,7 @@ export function WithdrawalsPage() {
  const effectiveDenominator =
  settings?.withdrawalRateDenominator ?? currentPortfolioValue;
  const ytdRate = annualizedRate(ytdTotal, ytdMonths, effectiveDenominator);
- const targetRate = settings?.withdrawalRateTarget ?? null;
+ const targetRate = summary?.target?.rate ?? null;
 
  if (!events) return <BeaconLoader />;
 
@@ -820,10 +849,10 @@ export function WithdrawalsPage() {
  </div>
  </div>
 
- {/* Summary row: net total and rate across two columns, then its two sides */}
- <div className="grid grid-cols-4 gap-4">
- <Card className="col-span-2 p-6">
- <div className="flex items-start gap-9 flex-wrap">
+ {/* Summary row: net total (with its two sides) and rate, then the monthly chart */}
+ <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+ <Card className="p-6">
+ <div className="grid grid-cols-1 gap-5 sm:grid-cols-[1fr_1px_1fr]">
  <div>
  <SectionLabel className="mb-0.5 flex items-center gap-1">
  YTD Total
@@ -832,31 +861,66 @@ export function WithdrawalsPage() {
  </InfoHint>
  </SectionLabel>
  <DisplayStat as="p" className="tp-kpi-l">{formatCurrency(ytdTotal)}</DisplayStat>
+ <div className="mt-3 space-y-1.5">
+ <div className="flex items-center justify-between gap-3">
+ <span className="flex items-center gap-1 text-13">
+ Withdrawals
+ <InfoHint>
+ <span className="block font-medium mb-1">Counted as a withdrawal:</span>
+ <ul className="list-disc pl-4 space-y-0.5">
+ <li>Dividends received in cash</li>
+ <li>Interest</li>
+ <li>Capital gains distributions</li>
+ <li>Stock sale proceeds swept to a bank account</li>
+ <li>Return of capital</li>
+ <li>Investment → bank transfers</li>
+ </ul>
+ <span className="block mt-1">Options premium and joint-account activity are excluded.</span>
+ </InfoHint>
+ </span>
+ <span className="tp-numeric">{formatCurrency(ytdWithdrawals)}</span>
  </div>
- <div className="w-px self-stretch bg-border hidden sm:block" />
+ <div className="flex items-center justify-between gap-3">
+ <span className="flex items-center gap-1 text-13">
+ Deposits
+ <InfoHint>
+ Bank → investment transfers (reinvestments). Subtracted from the YTD total.
+ </InfoHint>
+ </span>
+ <span className="tp-numeric">{formatCurrency(ytdDeposits > 0 ? -ytdDeposits : 0)}</span>
+ </div>
+ </div>
+ </div>
+ <div className="hidden sm:block bg-border" />
  <div>
  <SectionLabel className="mb-0.5">
  Annualized Rate (YTD)
  </SectionLabel>
- <div className="flex items-baseline gap-2">
+ <div className="flex flex-wrap items-baseline gap-x-2">
  <DisplayStat as="p" className="tp-kpi-l">
  {effectiveDenominator > 0 ? formatRate(ytdRate) :"—"}
  </DisplayStat>
  {targetRate !== null && effectiveDenominator > 0 && ytdRate !== null && (
- <span className={`font-medium tabular-nums font-mono ${
+ <span className={`whitespace-nowrap font-medium tabular-nums font-mono ${
  ytdRate <= targetRate ?"text-up" :"text-down"
  }`}>
  {ytdRate <= targetRate
- ?`▼ ${((targetRate - ytdRate) * 100).toFixed(2)}% under target`
- :`▲ ${((ytdRate - targetRate) * 100).toFixed(2)}% over target`}
+ ?`▼ ${((targetRate - ytdRate) * 100).toFixed(2)}% under`
+ :`▲ ${((ytdRate - targetRate) * 100).toFixed(2)}% over`}
  </span>
  )}
  </div>
+ {/* Same offset, line height and spacing as the Withdrawals/Deposits rows, so the two line up */}
+ <div className="mt-3 space-y-1.5 leading-[19.5px]">
  {targetRate !== null && (
- <p className="tp-caption mt-0.5">
+ <p className="tp-caption">
  target: {(targetRate * 100).toFixed(2)}%
  </p>
  )}
+ {targetNote(summary) && (
+ <p className="tp-caption">{targetNote(summary)}</p>
+ )}
+ </div>
  </div>
  </div>
  {effectiveDenominator === 0 && investmentAccountsData !== undefined && (
@@ -871,34 +935,19 @@ export function WithdrawalsPage() {
  </p>
  )}
  </Card>
+ {/* Side by side (lg), the chart is absolutely positioned so the YTD card alone sets
+ the row height and the bars fill it; stacked, it keeps its own fixed height.
+ Uses the loaded summary's year so switching years doesn't flash empty bars. */}
  <Card className="p-6">
- <SectionLabel className="mb-0.5 flex items-center gap-1">
- Deposits
- <InfoHint>
- Bank → investment transfers (reinvestments). Subtracted from the YTD total.
- </InfoHint>
- </SectionLabel>
- <DisplayStat as="p" className="tp-kpi-l">{formatCurrency(ytdDeposits)}</DisplayStat>
- <p className="tp-caption mt-0.5">YTD</p>
- </Card>
- <Card className="p-6">
- <SectionLabel className="mb-0.5 flex items-center gap-1">
- Withdrawals
- <InfoHint>
- <span className="block font-medium mb-1">Counted as a withdrawal:</span>
- <ul className="list-disc pl-4 space-y-0.5">
- <li>Dividends received in cash</li>
- <li>Interest</li>
- <li>Capital gains distributions</li>
- <li>Stock sale proceeds swept to a bank account</li>
- <li>Return of capital</li>
- <li>Investment → bank transfers</li>
- </ul>
- <span className="block mt-1">Options premium and joint-account activity are excluded.</span>
- </InfoHint>
- </SectionLabel>
- <DisplayStat as="p" className="tp-kpi-l">{formatCurrency(ytdWithdrawals)}</DisplayStat>
- <p className="tp-caption mt-0.5">YTD</p>
+ <div className="flex flex-col lg:absolute lg:inset-6">
+ <MonthlyWithdrawalsChart
+ summary={summary}
+ year={summary?.year ?? year}
+ denominator={effectiveDenominator}
+ targetRate={targetRate}
+ plotClassName="h-[119px] lg:h-auto lg:flex-1 lg:min-h-0"
+ />
+ </div>
  </Card>
  </div>
 
