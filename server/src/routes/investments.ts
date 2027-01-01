@@ -14,6 +14,7 @@ import { detectWashSales, WASH_WINDOW_DAYS } from "../lib/washSales.js";
 import { addDays, findWashRisks } from "../lib/washRisk.js";
 import { purchaseIdsForLots, recordSaleLotDispositions } from "../lib/saleLotDispositions.js";
 import { defaultDepositAccountId } from "../lib/incomeDeposit.js";
+import { saleCategoryId } from "../lib/incomeTax.js";
 import { clientDayOr, recordCashBalance, recordManualValuation } from "../lib/cashHistory.js";
 
 export const investmentRoutes = Router();
@@ -4159,6 +4160,7 @@ investmentRoutes.post("/sell", async (req, res) => {
             subtype: "CAPITAL_GAIN",
             taxClassification: "CAPITAL_GAIN",
             taxableAmount: totalGain,
+            categoryId: await saleCategoryId(tx, userId),
             source: holding.ticker,
             // Income dates are stored at local (Pacific) midnight, like every other income.
             date: saleIncomeDate,

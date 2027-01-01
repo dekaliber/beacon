@@ -200,7 +200,9 @@ function getCapGainSplit(income: Income, washBySale?: WashBySale): CapGainSplit 
  // Prisma serializes Decimal fields as strings in JSON, so we must use Number()
  // rather than relying on JS arithmetic to coerce them (which causes NaN via
  // string-concatenation in Array.reduce).
- if (act) {
+ // Only a sale carries gains; a dividend activity marked Capital Gain (a fund's
+ // capital gains distribution) falls through to its taxable amount below.
+ if (act?.type ==="SALE") {
  // A wash sale replaces the stored gain with the adjusted one: the disallowed
  // part removed, and any loss carried in from an earlier wash sale added.
  const wash = washBySale?.get(act.id);
@@ -219,7 +221,8 @@ function getCapGainSplit(income: Income, washBySale?: WashBySale): CapGainSplit 
  // amount (signed; roll losses are negative) as STCG so it nets correctly.
  if (income.optionsPositionId != null || income.category?.name ==="Options Premium")
  return { stcg: getTaxableAmt(income), ltcg: 0, collectibleLtcg: 0 };
- // No activity linked — treat full taxable amount as regular LTCG
+ // No sale linked: a capital gains distribution, which is long-term however long
+ // the fund was held
  return { stcg: 0, ltcg: getTaxableAmt(income), collectibleLtcg: 0 };
 }
 
@@ -256,9 +259,9 @@ function classifyIncome(inc: Income): { label: string; bucket: TaxBucket } {
  return { label:"Tax-Exempt", bucket:"exempt" };
  if (taxClassification ==="RETURN_OF_CAPITAL" || subtype ==="RETURN_OF_CAPITAL")
  return { label:"Return of Capital", bucket:"return_of_capital" };
- if (subtype ==="CAPITAL_GAIN")
+ if (subtype ==="CAPITAL_GAIN" || taxClassification ==="CAPITAL_GAIN")
  return { label:"Capital Gain", bucket:"capital_gain" };
- if (subtype ==="DIVIDEND" && taxClassification ==="QUALIFIED")
+ if (taxClassification ==="QUALIFIED")
  return { label:"Qualified Dividend", bucket:"qualified_dividend" };
  return { label:"Ordinary Income", bucket:"ordinary" };
 }

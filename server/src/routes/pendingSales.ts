@@ -5,6 +5,7 @@ import { getUserId } from "../middleware/auth.js";
 import { recordCashBalance } from "../lib/cashHistory.js";
 import { deactivateIfOrphaned } from "./instruments.js";
 import { computeSell, serializeActivity, recordAssignedShareDispositions } from "./investments.js";
+import { saleCategoryId } from "../lib/incomeTax.js";
 import { purchaseIdsForLots, recordSaleLotDispositions } from "../lib/saleLotDispositions.js";
 
 export const pendingSaleRoutes = Router();
@@ -252,6 +253,7 @@ pendingSaleRoutes.post("/:id/confirm", async (req, res) => {
           subtype: "CAPITAL_GAIN",
           taxClassification: "CAPITAL_GAIN",
           taxableAmount: totalGain,
+          categoryId: await saleCategoryId(tx, userId),
           source: holding.ticker,
           date: saleDate,
           // Proceeds originate in the called-away account and land in the destination.

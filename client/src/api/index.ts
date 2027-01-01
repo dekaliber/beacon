@@ -113,7 +113,7 @@ export const deleteIncome = (id: string) => api.delete(`/income/${id}`);
 export const importIncome = (incomes: Record<string, unknown>[]) =>
   api.post<{ imported: number; errors: Array<{ row: number; message: string }> }>("/income/import", { incomes });
 export const bulkUpdateIncome = (ids: string[], patch: Record<string, unknown>) =>
-  api.patch<{ updated: number }>("/income/bulk", { ids, ...patch });
+  api.patch<{ updated: number; skipped?: number }>("/income/bulk", { ids, ...patch });
 export const bulkDeleteIncome = (ids: string[]) =>
   api.delete<{ deleted: number }>("/income/bulk", { ids });
 

@@ -4,6 +4,9 @@ import { z } from "zod";
 import { getUserId } from "../middleware/auth.js";
 import { parseLocalDate } from "../lib/localDate.js";
 import { incomeDay } from "../lib/incomeDeposit.js";
+import {
+  isRecordedSale, isSaleCategory, isTaxManaged, resolveTaxEdit, taxableAmountFor, MANUAL_SALE_ERROR,
+} from "../lib/incomeTax.js";
 
 export const incomeRoutes = Router();
 
@@ -81,6 +84,12 @@ async function validateIncomeAccount(userId: string, accountId: string): Promise
     return `Account type '${account.type}' cannot receive income. Allowed types: Checking, Savings, Investment.`;
   }
   return null;
+}
+
+/** True when the id names the Sale category, which only recorded sales may use. */
+async function isSaleCategoryId(categoryId: string | null | undefined): Promise<boolean> {
+  if (!categoryId) return false;
+  return isSaleCategory(await prisma.category.findUnique({ where: { id: categoryId }, select: { name: true, kind: true } }));
 }
 
 // List incomes with optional filtering and pagination
@@ -209,9 +218,9 @@ incomeRoutes.post("/", async (req, res) => {
     if (depositError) return res.status(400).json({ error: depositError });
   }
 
-  const taxableAmount = taxClassification === "RETURN_OF_CAPITAL" ? 0
-    : taxClassification != null ? data.amount
-    : undefined;
+  if (await isSaleCategoryId(data.categoryId)) return res.status(400).json({ error: MANUAL_SALE_ERROR });
+
+  const taxableAmount = taxableAmountFor(taxClassification ?? null, data.amount);
 
   if (depositDate && incomeDay(depositDate) < incomeDay(data.date)) return res.status(400).json({ error: TRANSFER_BEFORE_DATE });
 
@@ -221,7 +230,7 @@ incomeRoutes.post("/", async (req, res) => {
       depositAccountId: depositAccountId ?? data.accountId,
       depositDate: depositDate ?? data.date,
       taxClassification: taxClassification ?? null,
-      ...(taxableAmount !== undefined ? { taxableAmount } : {}),
+      taxableAmount,
       ...(tagIds?.length ? { tags: { create: tagIds.map((id) => ({ tagId: id })) } } : {}),
     },
     include: INCOME_INCLUDE,
@@ -244,29 +253,20 @@ incomeRoutes.put("/:id", async (req, res) => {
     if (accountError) return res.status(400).json({ error: accountError });
   }
 
-  // Recompute taxableAmount when taxClassification or amount changes
-  let taxableAmount: number | null | undefined = undefined;
-  if (taxClassification !== undefined) {
-    if (taxClassification === null) {
-      taxableAmount = null;
-    } else if (taxClassification === "RETURN_OF_CAPITAL") {
-      taxableAmount = 0;
-    } else {
-      // Use provided amount if present, otherwise look up the existing record
-      if (data.amount !== undefined) {
-        taxableAmount = data.amount;
-      } else {
-        const existing = await prisma.income.findFirst({ where: { id: req.params.id, account: { userId } }, select: { amount: true } });
-        taxableAmount = existing ? Number(existing.amount) : undefined;
-      }
-    }
-  }
-
   const owned = await prisma.income.findFirst({
     where: { id: req.params.id, account: { userId } },
-    select: { id: true, accountId: true, date: true, depositAccountId: true, depositDate: true },
+    select: {
+      id: true, accountId: true, date: true, depositAccountId: true, depositDate: true,
+      amount: true, taxClassification: true, categoryId: true, subtype: true, activityId: true, optionsPositionId: true,
+    },
   });
   if (!owned) return res.status(404).json({ error: "Income not found" });
+
+  if (data.categoryId !== undefined && data.categoryId !== owned.categoryId && !isRecordedSale(owned) && await isSaleCategoryId(data.categoryId)) {
+    return res.status(400).json({ error: MANUAL_SALE_ERROR });
+  }
+  const taxEdit = resolveTaxEdit(owned, { amount: data.amount, taxClassification });
+  if ("error" in taxEdit) return res.status(400).json({ error: taxEdit.error });
 
   // Origin and deposit are independent; one only follows the other when the
   // income was deposited where and when it originated (account AND date the
@@ -290,7 +290,7 @@ incomeRoutes.put("/:id", async (req, res) => {
     data: {
       ...data,
       ...(taxClassification !== undefined ? { taxClassification } : {}),
-      ...(taxableAmount !== undefined ? { taxableAmount } : {}),
+      ...taxEdit,
       ...(tagIds !== undefined
         ? {
             tags: {
@@ -349,7 +349,7 @@ incomeRoutes.patch("/bulk", async (req, res) => {
   // Resolve only IDs owned by this user
   const owned = await prisma.income.findMany({
     where: { id: { in: ids }, account: { userId } },
-    select: { id: true },
+    select: { id: true, amount: true, taxClassification: true, subtype: true, activityId: true, optionsPositionId: true },
   });
   const ownedIds = owned.map((o) => o.id);
   if (ownedIds.length === 0) return res.json({ updated: 0 });
@@ -359,10 +359,13 @@ incomeRoutes.patch("/bulk", async (req, res) => {
   if (depositDate !== undefined) scalarUpdate.depositDate = depositDate;
   if (source !== undefined) scalarUpdate.source = source;
   if (categoryId !== undefined) scalarUpdate.categoryId = categoryId;
-  if (taxClassification !== undefined) scalarUpdate.taxClassification = taxClassification;
 
-  if (Object.keys(scalarUpdate).length === 0) {
+  if (Object.keys(scalarUpdate).length === 0 && taxClassification === undefined) {
     return res.status(400).json({ error: "No fields to update" });
+  }
+
+  if (!owned.every(isRecordedSale) && await isSaleCategoryId(categoryId)) {
+    return res.status(400).json({ error: MANUAL_SALE_ERROR });
   }
 
   // Rows deposited where and when they originated keep the deposit date in step;
@@ -395,42 +398,23 @@ incomeRoutes.patch("/bulk", async (req, res) => {
     }
   }
 
-  // For taxClassification updates, taxableAmount must be computed per-row since it depends on amount
-  if (taxClassification !== undefined && taxClassification !== null) {
-    // RETURN_OF_CAPITAL → taxableAmount = 0; all others → taxableAmount = amount
-    if (taxClassification === "RETURN_OF_CAPITAL") {
-      await prisma.$executeRawUnsafe(
-        `UPDATE incomes SET "taxClassification" = $1::"TaxClassification", "taxableAmount" = 0 WHERE id = ANY($2::text[])`,
-        taxClassification,
-        ownedIds
-      );
-    } else {
-      await prisma.$executeRawUnsafe(
-        `UPDATE incomes SET "taxClassification" = $1::"TaxClassification", "taxableAmount" = amount WHERE id = ANY($2::text[])`,
-        taxClassification,
-        ownedIds
-      );
+  // Tax status is set per row: sales and linked options own theirs, so they're
+  // skipped; rows that already have it keep their taxable amount.
+  if (taxClassification !== undefined) {
+    for (const row of owned) {
+      if (isTaxManaged(row) || row.taxClassification === taxClassification) continue;
+      await prisma.income.update({
+        where: { id: row.id },
+        data: { taxClassification, taxableAmount: taxableAmountFor(taxClassification, Number(row.amount)) },
+      });
     }
-    // Apply any other scalar updates (date, depositDate, source, categoryId) separately
-    const otherUpdate: Record<string, unknown> = {};
-    if (date !== undefined) otherUpdate.date = date;
-    if (depositDate !== undefined) otherUpdate.depositDate = depositDate;
-    if (source !== undefined) otherUpdate.source = source;
-    if (categoryId !== undefined) otherUpdate.categoryId = categoryId;
-    if (Object.keys(otherUpdate).length > 0) {
-      await prisma.income.updateMany({ where: { id: { in: ownedIds } }, data: otherUpdate });
-    }
-  } else if (taxClassification === null) {
-    // Clearing taxClassification also clears taxableAmount
-    await prisma.income.updateMany({
-      where: { id: { in: ownedIds } },
-      data: { ...scalarUpdate, taxableAmount: null },
-    });
-  } else {
+  }
+  if (Object.keys(scalarUpdate).length > 0) {
     await prisma.income.updateMany({ where: { id: { in: ownedIds } }, data: scalarUpdate });
   }
 
-  res.json({ updated: ownedIds.length });
+  const skipped = taxClassification !== undefined ? owned.filter(isTaxManaged).length : 0;
+  res.json({ updated: ownedIds.length, skipped });
 });
 
 // Bulk import income
@@ -468,6 +452,10 @@ incomeRoutes.post("/import", async (req, res) => {
         const category = await prisma.category.findUnique({ where: { id: row.categoryId } });
         if (!category || category.kind !== "INCOME") {
           errors.push({ row: i + 1, message: `Invalid income category` });
+          continue;
+        }
+        if (isSaleCategory(category)) {
+          errors.push({ row: i + 1, message: MANUAL_SALE_ERROR });
           continue;
         }
       }

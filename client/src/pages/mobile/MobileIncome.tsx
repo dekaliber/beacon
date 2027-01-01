@@ -8,12 +8,13 @@ import type { Account, Category, Income } from "@/types";
 import { SectionLabel } from "@/components/Typography";
 import { NoteIndicator } from "@/components/NoteIndicator";
 import { useIncomeDepositFields, landingAccount, depositedElsewhere } from "@/lib/incomeDeposit";
+import { useIncomeTaxStatus, assignableCategories, isTaxManaged, taxManagedNote } from "@/lib/incomeTaxStatus";
 
 const INCOME_ACCOUNT_TYPES = ["CHECKING", "SAVINGS", "INVESTMENT"];
 
 // ── Category picker with search ───────────────────────────────────────────────
 
-function CategoryPicker({ categories, initialId = "" }: { categories: Category[]; initialId?: string }) {
+function CategoryPicker({ categories, initialId = "", onChange }: { categories: Category[]; initialId?: string; onChange?: (id: string) => void }) {
   const [selectedId, setSelectedId] = useState(initialId);
   const [search, setSearch] = useState("");
   const [open, setOpen] = useState(false);
@@ -71,6 +72,7 @@ function CategoryPicker({ categories, initialId = "" }: { categories: Category[]
 
   const handleSelect = (id: string) => {
     setSelectedId(id);
+    onChange?.(id);
     setOpen(false);
     setSearch("");
   };
@@ -156,17 +158,17 @@ function MobileIncomeModal({
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [taxClassification, setTaxClassification] = useState(income?.taxClassification ?? "");
-  const [showMore, setShowMore] = useState(!!(income?.notes || income?.taxClassification));
+  const { taxClassification, setTaxClassification, applyCategory } = useIncomeTaxStatus(open, income, categories);
+  const [showMore, setShowMore] = useState(!!income?.notes);
   const deposit = useIncomeDepositFields(open, income, accounts);
   const isEditing = income != null;
   const isActivityLinked = income?.activityId != null;
+  const taxLocked = income != null && isTaxManaged(income);
 
   useEffect(() => {
     if (open) {
       setConfirmDelete(false);
-      setTaxClassification(income?.taxClassification ?? "");
-      setShowMore(!!(income?.notes || income?.taxClassification));
+      setShowMore(!!income?.notes);
       setError(null);
     }
   }, [open, income]);
@@ -261,9 +263,12 @@ function MobileIncomeModal({
                   inputMode="decimal"
                   placeholder="0.00"
                   defaultValue={income ? parseFloat(income.amount).toFixed(2) : undefined}
-                  className="w-full rounded-md border border-border py-2.5 pl-7 pr-3 text-sm focus:border-primary focus:outline-none"
+                  // readOnly, not disabled: a disabled input is left out of the form data
+                  readOnly={taxLocked}
+                  className="w-full rounded-md border border-border py-2.5 pl-7 pr-3 text-sm read-only:bg-muted read-only:text-muted-foreground focus:border-primary focus:outline-none"
                 />
               </div>
+              {taxLocked && <p className="mt-1 text-xs text-muted-foreground">{taxManagedNote(income)}</p>}
             </div>
             <div>
               <label className="mb-1.5 block text-sm font-medium">Date</label>
@@ -295,7 +300,11 @@ function MobileIncomeModal({
 
           <div>
             <label className="mb-1.5 block text-sm font-medium">Category</label>
-            <CategoryPicker categories={categories} initialId={income?.categoryId ?? ""} />
+            <CategoryPicker
+              categories={assignableCategories(categories, income)}
+              initialId={income?.categoryId ?? ""}
+              onChange={applyCategory}
+            />
           </div>
 
           <div>
@@ -349,6 +358,26 @@ function MobileIncomeModal({
             </div>
           </div>
 
+          <div>
+            <label className="mb-1.5 block text-sm font-medium">Tax Status</label>
+            <div className="relative">
+              <select
+                value={taxClassification}
+                onChange={(e) => setTaxClassification(e.target.value)}
+                disabled={taxLocked}
+                className="appearance-none w-full rounded-md border border-border py-2.5 pl-2 pr-6 text-sm text-foreground disabled:bg-muted disabled:text-muted-foreground"
+              >
+                <option value="">Not specified</option>
+                <option value="CAPITAL_GAIN">Capital Gain</option>
+                <option value="ORDINARY">Ordinary</option>
+                <option value="QUALIFIED">Qualified</option>
+                <option value="RETURN_OF_CAPITAL">Return of Capital</option>
+                <option value="TAX_EXEMPT">Tax-Exempt</option>
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            </div>
+          </div>
+
           {/* Collapsible "More options" section */}
           <div className="border-t border-border pt-4">
             <button
@@ -364,24 +393,6 @@ function MobileIncomeModal({
 
             {showMore && (
               <div className="mt-4 space-y-4">
-                <div>
-                  <label className="mb-1.5 block text-sm font-medium">Tax Status</label>
-                  <div className="relative">
-                    <select
-                      value={taxClassification}
-                      onChange={(e) => setTaxClassification(e.target.value)}
-                      className="appearance-none w-full rounded-md border border-border py-2.5 pl-2 pr-6 text-sm text-foreground"
-                    >
-                      <option value="">Not specified</option>
-                      <option value="CAPITAL_GAIN">Capital Gain</option>
-                      <option value="ORDINARY">Ordinary</option>
-                      <option value="QUALIFIED">Qualified</option>
-                      <option value="RETURN_OF_CAPITAL">Return of Capital</option>
-                      <option value="TAX_EXEMPT">Tax-Exempt</option>
-                    </select>
-                    <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                  </div>
-                </div>
                 <div>
                   <label className="mb-1.5 block text-sm font-medium">Notes</label>
                   <textarea

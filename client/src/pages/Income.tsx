@@ -27,6 +27,7 @@ import { ItemTypeahead } from"@/components/ItemTypeahead";
 import { ToastContainer, useToast } from"@/components/Toast";
 import { ApiError } from"@/api/client";
 import { useIncomeDepositFields, landingAccount, landingDate, depositedElsewhere } from"@/lib/incomeDeposit";
+import { useIncomeTaxStatus, assignableCategories, isRecordedSale, isSaleCategory, isTaxManaged, taxManagedNote } from"@/lib/incomeTaxStatus";
 import { CategoryTypeahead } from"@/components/CategoryTypeahead";
 
 const INCOME_ACCOUNT_TYPES = ["CHECKING","SAVINGS","INVESTMENT"];
@@ -35,7 +36,7 @@ type SortField ="date" |"category" |"account" |"depositDate" |"amount";
 type SortState = { field: SortField; order:"asc" |"desc" } | null;
 
 // ── Currency input ──
-function CurrencyInput({ name, defaultValue, autoFocus, error, onValidChange }: { name: string; defaultValue?: string; required?: boolean; autoFocus?: boolean; error?: boolean; onValidChange?: () => void }) {
+function CurrencyInput({ name, defaultValue, autoFocus, error, onValidChange, disabled }: { name: string; defaultValue?: string; required?: boolean; disabled?: boolean; autoFocus?: boolean; error?: boolean; onValidChange?: () => void }) {
  const [rawValue, setRawValue] = useState(() => {
  if (!defaultValue) return"";
  const num = parseFloat(defaultValue);
@@ -84,7 +85,8 @@ function CurrencyInput({ name, defaultValue, autoFocus, error, onValidChange }: 
  onPaste={handlePaste}
  onBlur={handleBlur}
  autoFocus={autoFocus}
- className={`w-full rounded-md border pl-7 pr-3 py-2 focus:outline-none focus:ring-1 ${error ?"border-down focus:border-down focus:ring-down/30" :"border-border focus:border-primary focus:ring-primary"}`}
+ disabled={disabled}
+ className={`w-full rounded-md border pl-7 pr-3 py-2 disabled:bg-muted disabled:text-muted-foreground focus:outline-none focus:ring-1 ${error ?"border-down focus:border-down focus:ring-down/30" :"border-border focus:border-primary focus:ring-primary"}`}
  placeholder="0.00"
  inputMode="text"
  />
@@ -422,7 +424,7 @@ function EditableCategoryCell({
 }
 
 // ── Inline amount cell ──
-function EditableAmountCell({ value, onSave, positive }: { value: string; onSave: (v: string) => void; positive?: boolean }) {
+function EditableAmountCell({ value, onSave, positive, lockedNote }: { value: string; onSave: (v: string) => void; positive?: boolean; lockedNote?: string }) {
  const [editing, setEditing] = useState(false);
  const [editValue, setEditValue] = useState("");
  const inputRef = useRef<HTMLInputElement>(null);
@@ -479,6 +481,10 @@ function EditableAmountCell({ value, onSave, positive }: { value: string; onSave
  );
  }
 
+ if (lockedNote) {
+ return <Tooltip content={lockedNote}><span>{positive ?"+" :"-"}{formatCurrency(value)}</span></Tooltip>;
+ }
+
  return (
  <span onClick={startEdit} className="cursor-pointer border-b border-dotted border-transparent hover:border-ink-4">
  {positive ?"+" :"-"}{formatCurrency(value)}
@@ -519,7 +525,7 @@ function TaxStatusBadge({ taxClassification }: { taxClassification: string | nul
  );
 }
 
-function EditableTaxStatusCell({ value, onSave }: { value: string | null; onSave: (v: string | null) => void }) {
+function EditableTaxStatusCell({ value, onSave, lockedNote }: { value: string | null; onSave: (v: string | null) => void; lockedNote?: string }) {
  const [editing, setEditing] = useState(false);
  const [dropdownPos, setDropdownPos] = useState<{ top?: number; bottom?: number; left: number; minWidth: number }>({ left: 0, minWidth: 0 });
  const ref = useRef<HTMLDivElement>(null);
@@ -555,6 +561,14 @@ function EditableTaxStatusCell({ value, onSave }: { value: string | null; onSave
  const next = v || null;
  if (next !== value) onSave(next);
  };
+
+ if (lockedNote) {
+ return (
+ <Tooltip content={lockedNote}>
+ {value ? <TaxStatusBadge taxClassification={value} /> : <span className="text-muted-foreground">—</span>}
+ </Tooltip>
+ );
+ }
 
  return (
  <div ref={ref}>
@@ -825,7 +839,8 @@ export function IncomePage() {
  }, [modalOpen, importModalOpen]);
 
  const eligibleAccounts = (accounts ?? []).filter((a) => INCOME_ACCOUNT_TYPES.includes(a.type) && !a.isHidden);
- const categories = incomeCategories ?? [];
+ const categories = useMemo(() => incomeCategories ?? [], [incomeCategories]);
+ const manualCategories = useMemo(() => assignableCategories(categories, null), [categories]);
 
  const categoryFilterOptions = useMemo<MultiSelectOption[]>(() => {
  const opts: MultiSelectOption[] = [];
@@ -989,6 +1004,7 @@ export function IncomePage() {
  const [id] = [...selectedIds];
  const source = [...allIncomes, ...upcomingIncomes].find((i) => i.id === id);
  if (!source) return;
+ try {
  await createIncome({
  amount: parseFloat(source.amount),
  categoryId: source.categoryId ?? undefined,
@@ -999,9 +1015,13 @@ export function IncomePage() {
  tagIds: source.tags.map((t) => t.tagId),
  taxClassification: source.taxClassification,
  });
+ } catch (err) {
+ addToast({ message: err instanceof ApiError ? err.message :"Failed to duplicate income" });
+ return;
+ }
  setSelectedIds(new Set());
  refetchAll();
- }, [selectedIds, allIncomes, upcomingIncomes, refetchAll]);
+ }, [selectedIds, allIncomes, upcomingIncomes, refetchAll, addToast]);
 
  const handleUpcomingCheckboxChange = useCallback((id: string, idx: number, e: React.ChangeEvent<HTMLInputElement>) => {
  if (e.nativeEvent instanceof MouseEvent && e.nativeEvent.shiftKey && anchorUpcomingIdxRef.current !== null) {
@@ -1226,12 +1246,12 @@ export function IncomePage() {
  <EditableCategoryCell
  value={income.categoryId}
  label={income.category?.name ??""}
- categories={categories}
+ categories={isRecordedSale(income) ? categories : manualCategories}
  onSave={(v) => handleInlineUpdate(income.id,"categoryId", v)}
  />
  </td>
  <td className="w-[115px] py-2 pr-3">
- <EditableTaxStatusCell value={income.taxClassification} onSave={(v) => handleInlineUpdate(income.id,"taxClassification", v)} />
+ <EditableTaxStatusCell value={income.taxClassification} lockedNote={isTaxManaged(income) ? taxManagedNote(income) : undefined} onSave={(v) => handleInlineUpdate(income.id,"taxClassification", v)} />
  </td>
  <td className="w-[280px] py-2 pr-3">
  <div className="flex min-w-0 items-center gap-1 overflow-hidden">
@@ -1257,6 +1277,7 @@ export function IncomePage() {
  <EditableAmountCell
  value={income.amount}
  positive
+ lockedNote={isTaxManaged(income) ? taxManagedNote(income) : undefined}
  onSave={(v) => handleInlineUpdate(income.id,"amount", v)}
  />
  </td>
@@ -1341,12 +1362,12 @@ export function IncomePage() {
  <EditableCategoryCell
  value={income.categoryId}
  label={income.category?.name ??""}
- categories={categories}
+ categories={isRecordedSale(income) ? categories : manualCategories}
  onSave={(v) => handleInlineUpdate(income.id,"categoryId", v)}
  />
  </td>
  <td className="w-[115px] py-2 pr-3">
- <EditableTaxStatusCell value={income.taxClassification} onSave={(v) => handleInlineUpdate(income.id,"taxClassification", v)} />
+ <EditableTaxStatusCell value={income.taxClassification} lockedNote={isTaxManaged(income) ? taxManagedNote(income) : undefined} onSave={(v) => handleInlineUpdate(income.id,"taxClassification", v)} />
  </td>
  <td className={`w-[280px] py-2 pr-3 ${!income.isCashReceived ?"text-muted-foreground" :""}`}>
  <div className="flex min-w-0 items-center gap-1 overflow-hidden">
@@ -1372,6 +1393,7 @@ export function IncomePage() {
  <EditableAmountCell
  value={income.amount}
  positive
+ lockedNote={isTaxManaged(income) ? taxManagedNote(income) : undefined}
  onSave={(v) => handleInlineUpdate(income.id,"amount", v)}
  />
  </td>
@@ -1442,7 +1464,7 @@ export function IncomePage() {
  {selectedIds.size > 0 && (
  <BulkEditBar
  ids={[...selectedIds]}
- categories={categories}
+ categories={selectedIncomes.every(isRecordedSale) ? categories : manualCategories}
  dateFields={[
  { key:"date", label:"Edit Date" },
  {
@@ -1455,7 +1477,10 @@ export function IncomePage() {
  },
  ]}
  textFieldLabel={null}
- onApply={(patch) => bulkUpdateIncome([...selectedIds], patch)}
+ onApply={async (patch) => {
+ const { skipped } = await bulkUpdateIncome([...selectedIds], patch);
+ if (skipped) addToast({ message:`Tax status left unchanged on ${skipped} transaction${skipped === 1 ?"" :"s"} linked to a sale or option` });
+ }}
  onBulkDelete={() => bulkDeleteIncome([...selectedIds])}
  onClear={() => setSelectedIds(new Set())}
  onSuccess={() => { setSelectedIds(new Set()); refetchAll(); }}
@@ -1526,7 +1551,7 @@ function IncomeModal({ open, onClose, onSave, onDelete, income, accounts, catego
  const [deleting, setDeleting] = useState(false);
  const [confirmDelete, setConfirmDelete] = useState(false);
  const [showOptional, setShowOptional] = useState(false);
- const [taxClassification, setTaxClassification] = useState<string>("");
+ const { taxClassification, setTaxClassification, applyCategory } = useIncomeTaxStatus(open, income, categories);
  const deposit = useIncomeDepositFields(open, income, accounts);
  const [errors, setErrors] = useState<{ amount?: string; accountId?: string; date?: string; depositDate?: string; save?: string }>({});
  const categoryTriggerRef = useRef<HTMLButtonElement>(null);
@@ -1536,8 +1561,7 @@ function IncomeModal({ open, onClose, onSave, onDelete, income, accounts, catego
  useEffect(() => {
  if (open) {
  setConfirmDelete(false);
- setTaxClassification(income?.taxClassification ??"");
- setShowOptional(!!(income?.notes || income?.taxClassification));
+ setShowOptional(!!income?.notes);
  setErrors({});
  }
  }, [open, income]);
@@ -1599,12 +1623,14 @@ function IncomeModal({ open, onClose, onSave, onDelete, income, accounts, catego
  <CurrencyInput
  name="amount"
  defaultValue={income?.amount}
+ disabled={income != null && isTaxManaged(income)}
  required
  autoFocus
  error={!!errors.amount}
  onValidChange={() => setErrors((e) => ({ ...e, amount: undefined }))}
  />
  {errors.amount && <p className="mt-1 text-xs text-down">{errors.amount}</p>}
+ {income && isTaxManaged(income) && <p className="mt-1 text-xs text-muted-foreground">{taxManagedNote(income)}</p>}
  </div>
 
  <div>
@@ -1668,27 +1694,21 @@ function IncomeModal({ open, onClose, onSave, onDelete, income, accounts, catego
  <CategoryTypeahead
  name="categoryId"
  defaultValue={income?.categoryId ??""}
- categories={categories}
+ categories={assignableCategories(categories, income)}
  triggerRef={categoryTriggerRef}
  onTabFromSearch={() => submitBtnRef.current?.focus()}
+ onChange={applyCategory}
  />
  </div>
 
- {/* Collapsible optional section */}
- <div className="border-t border-border pt-3">
- <button type="button" tabIndex={-1} onClick={() => setShowOptional(!showOptional)} className="flex items-center gap-1.5 font-medium text-muted-foreground hover:text-foreground">
- {showOptional ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
- More options
- </button>
- {showOptional && (
- <div className="mt-3 space-y-3">
  <div>
  <label className="block text-xs font-medium mb-1">Tax Status</label>
  <div className="relative">
  <select
  value={taxClassification}
  onChange={(e) => setTaxClassification(e.target.value)}
- className="w-full appearance-none rounded-md border border-border py-2 pl-2 pr-6 text-foreground"
+ disabled={income != null && isTaxManaged(income)}
+ className="w-full appearance-none rounded-md border border-border py-2 pl-2 pr-6 text-foreground disabled:bg-muted disabled:text-muted-foreground"
  >
  <option value="">Not specified</option>
  <option value="CAPITAL_GAIN">Capital Gain</option>
@@ -1700,6 +1720,15 @@ function IncomeModal({ open, onClose, onSave, onDelete, income, accounts, catego
  <ChevronDown className="pointer-events-none absolute right-1.5 top-1/2 h-3 w-3 -translate-y-1/2 opacity-50" />
  </div>
  </div>
+
+ {/* Collapsible optional section */}
+ <div className="border-t border-border pt-3">
+ <button type="button" tabIndex={-1} onClick={() => setShowOptional(!showOptional)} className="flex items-center gap-1.5 font-medium text-muted-foreground hover:text-foreground">
+ {showOptional ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+ More options
+ </button>
+ {showOptional && (
+ <div className="mt-3 space-y-3">
  <div>
  <label className="block text-xs font-medium mb-1">Notes</label>
  <textarea name="notes" rows={2} defaultValue={income?.notes ??""} className="w-full rounded-md border border-border px-3 py-2 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary" placeholder="Additional notes..." />
@@ -1814,7 +1843,7 @@ function ImportModal({
  }, [categories]);
 
  const categoryNames = useMemo(() =>
- [...categories].sort((a, b) => a.name.localeCompare(b.name)).map((c) => c.name),
+ assignableCategories(categories, null).sort((a, b) => a.name.localeCompare(b.name)).map((c) => c.name),
  [categories],
  );
 
@@ -1849,7 +1878,8 @@ function ImportModal({
  errors.push("Missing category");
  } else {
  categoryId = categoryMap.get(categoryName.toLowerCase()) ?? null;
- if (!categoryId) errors.push(`Unknown category"${categoryName}"`);
+ if (categories.some((c) => c.id === categoryId && isSaleCategory(c))) errors.push("Record sales from the Investment Account page");
+ else if (!categoryId) errors.push(`Unknown category"${categoryName}"`);
  }
 
  const accountName = acctName?.trim() ||"";
