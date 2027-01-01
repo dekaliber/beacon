@@ -3,6 +3,7 @@ import { prisma } from "../db/client.js";
 import { z } from "zod";
 import { computeNextOccurrence } from "./recurrence.js";
 import { getUserId } from "../middleware/auth.js";
+import { transferAccountsError } from "../lib/transferAccounts.js";
 
 export const transferRoutes = Router();
 
@@ -71,6 +72,18 @@ transferRoutes.put("/rules/:id", async (req, res) => {
   const parsed = transferRuleSchema.partial().safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
+  const existing = await prisma.transferRule.findFirst({
+    where: { id: req.params.id, userId },
+    select: { fromAccountId: true, toAccountId: true },
+  });
+  if (!existing) return res.status(404).json({ error: "Recurring transfer not found" });
+
+  const { fromAccountId = existing.fromAccountId, toAccountId = existing.toAccountId } = parsed.data;
+  if (fromAccountId !== existing.fromAccountId || toAccountId !== existing.toAccountId) {
+    const accountError = await checkTransferAccounts(userId, fromAccountId, toAccountId, { recurring: true });
+    if (accountError) return res.status(400).json({ error: accountError });
+  }
+
   const { startDate, endDate, ...rest } = parsed.data;
   const rule = await prisma.transferRule.update({
     where: { id: req.params.id, userId },
@@ -112,41 +125,19 @@ transferRoutes.post("/rules/:id/archive", async (req, res) => {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-const BANKING_TYPES = ["CHECKING", "SAVINGS"] as const;
-
-/**
- * For withdrawal-context transfers created via the Withdrawals page, exactly one
- * side must be an INVESTMENT account and the other must be CHECKING/SAVINGS.
- * Returns an error message string if invalid, null if valid.
- * Note: this is only enforced when both IDs resolve to known accounts; the caller
- * must look up account types from the DB before calling this.
- */
-async function validateWithdrawalTransferAccounts(
+/** Looks up the user's accounts and checks money can move between them. */
+async function checkTransferAccounts(
+  userId: string,
   fromAccountId: string,
-  toAccountId: string
+  toAccountId: string,
+  opts: { recurring: boolean }
 ): Promise<string | null> {
-  if (fromAccountId === toAccountId) {
-    return "Source and destination accounts must be different.";
-  }
-  const [from, to] = await Promise.all([
-    prisma.account.findUnique({ where: { id: fromAccountId }, select: { type: true, isJoint: true } }),
-    prisma.account.findUnique({ where: { id: toAccountId }, select: { type: true, isJoint: true } }),
-  ]);
-  if (!from || !to) return "One or both accounts not found.";
-  if (from.isJoint || to.isJoint) return "Joint accounts cannot be used for portfolio transfers.";
-
-  const fromIsBanking = (BANKING_TYPES as readonly string[]).includes(from.type);
-  const toIsBanking = (BANKING_TYPES as readonly string[]).includes(to.type);
-  const fromIsInvestment = from.type === "INVESTMENT";
-  const toIsInvestment = to.type === "INVESTMENT";
-
-  const validBrokerageToBank = fromIsInvestment && toIsBanking;
-  const validBankToBrokerage = fromIsBanking && toIsInvestment;
-
-  if (!validBrokerageToBank && !validBankToBrokerage) {
-    return "One account must be a brokerage (Investment) account and the other must be a banking (Checking/Savings) account.";
-  }
-  return null;
+  const accounts = await prisma.account.findMany({
+    where: { id: { in: [fromAccountId, toAccountId] }, userId },
+    select: { id: true, type: true, isJoint: true },
+  });
+  const byId = (id: string) => accounts.find((a) => a.id === id);
+  return transferAccountsError(byId(fromAccountId), byId(toAccountId), opts);
 }
 
 // ── Transfer routes ───────────────────────────────────────────────────────────
@@ -200,7 +191,9 @@ transferRoutes.post("/", async (req, res) => {
   const { description, amount, date, notes, fromAccountId, toAccountId, isConfirmed, recurrence } =
     parsed.data;
 
-  const accountError = await validateWithdrawalTransferAccounts(fromAccountId, toAccountId);
+  const accountError = await checkTransferAccounts(userId, fromAccountId, toAccountId, {
+    recurring: recurrence != null,
+  });
   if (accountError) return res.status(400).json({ error: accountError });
 
   const transferDate = new Date(date);
@@ -277,14 +270,16 @@ transferRoutes.put("/:id", async (req, res) => {
       id: req.params.id,
       OR: [{ fromAccount: { userId } }, { toAccount: { userId } }],
     },
-    select: { fromAccountId: true, toAccountId: true },
+    select: { fromAccountId: true, toAccountId: true, transferRuleId: true },
   });
   if (!existing) return res.status(404).json({ error: "Transfer not found" });
 
   if (newFrom || newTo) {
     const resolvedFrom = newFrom ?? existing.fromAccountId;
     const resolvedTo = newTo ?? existing.toAccountId;
-    const accountError = await validateWithdrawalTransferAccounts(resolvedFrom, resolvedTo);
+    const accountError = await checkTransferAccounts(userId, resolvedFrom, resolvedTo, {
+      recurring: existing.transferRuleId != null,
+    });
     if (accountError) return res.status(400).json({ error: accountError });
   }
 

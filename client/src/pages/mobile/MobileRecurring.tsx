@@ -9,6 +9,7 @@ import {
   LabelList, Cell, Legend,
 } from "recharts";
 import { useApi } from "@/hooks/useApi";
+import { ApiError } from "@/api/client";
 import {
   getRecurrenceRules, getRecurrenceRuleExpenses, getUpcomingRecurring,
   getRecurringHistory, deleteRecurrenceRule, archiveRecurrenceRule,
@@ -867,7 +868,10 @@ function TransferRuleModal({
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState<TransferRuleFormData>({});
   const [error, setError] = useState<string | null>(null);
-  const bankAccounts = accounts.filter((a) => a.type === "CHECKING" || a.type === "SAVINGS");
+  const bankAccounts = selectableAccounts(
+    accounts.filter((a) => a.type === "CHECKING" || a.type === "SAVINGS"),
+    [form.fromAccountId, form.toAccountId, rule?.fromAccountId, rule?.toAccountId],
+  ).sort((a, b) => a.name.localeCompare(b.name));
   useBodyScrollLock(open);
 
   useEffect(() => {
@@ -895,10 +899,17 @@ function TransferRuleModal({
     if (!form.amount || isNaN(amt) || amt <= 0) { setError("Enter a valid amount"); return; }
     if (!form.fromAccountId) { setError("Select a source account"); return; }
     if (!form.toAccountId) { setError("Select a destination account"); return; }
+    if (form.toAccountId === form.fromAccountId) { setError("Choose two different accounts"); return; }
     if (!rule && !form.startDate) { setError("Start date is required"); return; }
     setSaving(true);
-    await onSave({ ...form, endDate: form.endDate || null });
-    setSaving(false);
+    setError(null);
+    try {
+      await onSave({ ...form, endDate: form.endDate || null });
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Failed to save transfer");
+    } finally {
+      setSaving(false);
+    }
   };
 
   const inputCls = "w-full rounded-md border border-border px-3 py-2.5 text-sm focus:border-primary focus:outline-none";
@@ -935,7 +946,7 @@ function TransferRuleModal({
             <div>
               <label className="mb-1.5 block text-sm font-medium">From</label>
               <div className="relative">
-                <select value={form.fromAccountId ?? ""} onChange={(e) => { set({ fromAccountId: e.target.value }); setError(null); }} className="w-full appearance-none rounded-md border border-border py-2.5 pl-2 pr-6 text-sm text-foreground">
+                <select value={form.fromAccountId ?? ""} onChange={(e) => { set({ fromAccountId: e.target.value, ...(e.target.value === form.toAccountId && { toAccountId: "" }) }); setError(null); }} className="w-full appearance-none rounded-md border border-border py-2.5 pl-2 pr-6 text-sm text-foreground">
                   <option value="">Select…</option>
                   {bankAccounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                 </select>
@@ -1437,7 +1448,7 @@ export function MobileRecurring() {
       <TransferRuleModal
         open={transferModalOpen}
         rule={editingTransferRule}
-        accounts={(accounts ?? []).filter((a) => !a.isHidden)}
+        accounts={accounts ?? []}
         onClose={() => { setTransferModalOpen(false); setEditingTransferRule(null); }}
         onSave={async (data) => {
           if (editingTransferRule) {

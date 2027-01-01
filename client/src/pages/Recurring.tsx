@@ -21,6 +21,7 @@ import { Modal } from"@/components/Modal";
 import { Button } from"@/components/Button";
 import { DatePicker } from"@/components/DatePicker";
 import { useApi } from"@/hooks/useApi";
+import { ApiError } from"@/api/client";
 import {
  getRecurrenceRules,
  getRecurrenceRuleExpenses,
@@ -44,6 +45,7 @@ import type { RecurrenceRule, Account, Category, TransferRule } from"@/types";
 import { BeaconLoader } from"@/components/BeaconLoader";
 import { SectionLabel, DisplayStat, ColumnHeader } from"@/components/Typography";
 import { ItemTypeahead } from"@/components/ItemTypeahead";
+import { selectableAccounts } from"@/lib/selectableAccounts";
 import { CategoryTypeahead } from"@/components/CategoryTypeahead";
 
 // ── Frequency helpers ─────────────────────────────────────────────────────────
@@ -750,8 +752,11 @@ function TransferRuleModal({
 }) {
  const [saving, setSaving] = useState(false);
  const [form, setForm] = useState<TransferRuleFormData>({});
- const [errors, setErrors] = useState<{ description?: string; amount?: string; fromAccountId?: string; toAccountId?: string; startDate?: string }>({});
- const bankAccounts = accounts.filter((a) => a.type ==="CHECKING" || a.type ==="SAVINGS");
+ const [errors, setErrors] = useState<{ description?: string; amount?: string; fromAccountId?: string; toAccountId?: string; startDate?: string; save?: string }>({});
+ const bankAccounts = selectableAccounts(
+ accounts.filter((a) => a.type ==="CHECKING" || a.type ==="SAVINGS"),
+ [form.fromAccountId, form.toAccountId, rule?.fromAccountId, rule?.toAccountId],
+ ).sort((a, b) => a.name.localeCompare(b.name));
 
  useEffect(() => {
  if (open) {
@@ -787,11 +792,18 @@ function TransferRuleModal({
  if (!form.amount || isNaN(amt) || amt <= 0) newErrors.amount ="Enter a valid amount";
  if (!form.fromAccountId) newErrors.fromAccountId ="Select a source account";
  if (!form.toAccountId) newErrors.toAccountId ="Select a destination account";
+ else if (form.toAccountId === form.fromAccountId) newErrors.toAccountId ="Choose a different account from the source";
  if (!rule && !form.startDate) newErrors.startDate ="Start date is required";
  if (Object.keys(newErrors).length > 0) { setErrors(newErrors); return; }
  setSaving(true);
+ setErrors({});
+ try {
  await onSave({ ...form, endDate: form.endDate || null });
+ } catch (err) {
+ setErrors({ save: err instanceof ApiError ? err.message :"Failed to save transfer" });
+ } finally {
  setSaving(false);
+ }
  };
 
  const inputCls ="w-full rounded-md border border-border px-3 py-2 focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary";
@@ -834,7 +846,7 @@ function TransferRuleModal({
  <div className="relative">
  <select
  value={form.fromAccountId ??""}
- onChange={(e) => { set({ fromAccountId: e.target.value }); setErrors((er) => ({ ...er, fromAccountId: undefined })); }}
+ onChange={(e) => { set({ fromAccountId: e.target.value, ...(e.target.value === form.toAccountId && { toAccountId:"" }) }); setErrors((er) => ({ ...er, fromAccountId: undefined })); }}
  className="w-full appearance-none rounded-md border py-2 pl-2 pr-6 text-foreground"
  style={errors.fromAccountId ? { borderColor:"var(--color-down)" } : undefined}
  >
@@ -918,6 +930,8 @@ function TransferRuleModal({
  />
  </div>
  </div>
+
+ {errors.save && <p className="text-xs text-down">{errors.save}</p>}
 
  <div className="flex justify-end gap-2 pt-2">
  <Button type="button" variant="secondary" onClick={onClose} disabled={saving}>Cancel</Button>
@@ -1356,7 +1370,7 @@ export function Recurring() {
  <TransferRuleModal
  open={transferModalOpen}
  rule={editingTransferRule}
- accounts={(accounts ?? []).filter((a) => !a.isHidden)}
+ accounts={accounts ?? EMPTY_ACCOUNTS}
  onClose={() => { setTransferModalOpen(false); setEditingTransferRule(null); }}
  onSave={async (data) => {
  if (editingTransferRule) {
