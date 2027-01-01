@@ -913,8 +913,8 @@ export function WithdrawalsPage() {
  {/* Same offset, line height and spacing as the Withdrawals/Deposits rows, so the two line up */}
  <div className="mt-3 space-y-1.5 leading-[19.5px]">
  {targetRate !== null && (
- <p className="tp-caption">
- target: {(targetRate * 100).toFixed(2)}%
+ <p className="text-13 leading-[19.5px]">
+ Target: <span className="tp-numeric">{(targetRate * 100).toFixed(2)}%</span>
  </p>
  )}
  {targetNote(summary) && (
